@@ -1,0 +1,4 @@
+reports/
+.trivy-cache/
+.env.local
+*.log

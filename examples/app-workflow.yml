@@ -1,0 +1,169 @@
+name: Spring pipeline
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "src/**"
+      - "pom.xml"
+      - "Dockerfile"
+      - ".dockerignore"
+      - "deploy/**"
+      - ".github/workflows/pipeline.yml"
+  pull_request:
+  workflow_dispatch:
+    inputs:
+      deploy:
+        description: Deploy to k3s after publishing
+        required: true
+        default: false
+        type: boolean
+      track:
+        description: Blue/Green track
+        required: true
+        default: green
+        type: choice
+        options:
+          - green
+          - blue
+      promote:
+        description: Point the stable router Service to the track
+        required: true
+        default: false
+        type: boolean
+
+permissions:
+  contents: read
+
+concurrency:
+  group: spring-pipeline-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  PIPELINE_REPO: ${{ vars.PIPELINE_REPO }}
+  PIPELINE_REF: ${{ vars.PIPELINE_REF || 'main' }}
+  PIPELINE_SUBPATH: ${{ vars.PIPELINE_SUBPATH }}
+  CHART_REPO: ${{ vars.CHART_REPO }}
+  CHART_REF: ${{ vars.CHART_REF || 'main' }}
+  CHART_APP_PATH: ${{ vars.CHART_APP_PATH || 'spring-app' }}
+  CHART_ROUTER_PATH: ${{ vars.CHART_ROUTER_PATH || 'spring-router' }}
+  IMAGE_REPO: ${{ vars.IMAGE_REPO || 'localhost:5000/spring-app' }}
+  IMAGE_TAG: ${{ github.sha }}
+  PLATFORM: linux/arm64
+
+jobs:
+  pipeline:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out application
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Check out reusable pipeline
+        uses: actions/checkout@v4
+        with:
+          repository: ${{ env.PIPELINE_REPO }}
+          ref: ${{ env.PIPELINE_REF }}
+          path: .pipeline
+          token: ${{ secrets.REPO_TOKEN || github.token }}
+          persist-credentials: false
+
+      - name: Check out reusable charts
+        uses: actions/checkout@v4
+        with:
+          repository: ${{ env.CHART_REPO }}
+          ref: ${{ env.CHART_REF }}
+          path: .chart
+          token: ${{ secrets.REPO_TOKEN || github.token }}
+          persist-credentials: false
+
+      - name: Connect to Tailscale
+        if: ${{ github.event_name != 'pull_request' }}
+        uses: tailscale/github-action@v4
+        with:
+          oauth-client-id: ${{ secrets.TS_OAUTH_CLIENT_ID }}
+          oauth-secret: ${{ secrets.TS_OAUTH_SECRET }}
+          tags: tag:ci
+
+      - name: Configure SSH access to Galaxy
+        if: ${{ github.event_name != 'pull_request' }}
+        env:
+          PHONE_HOST: ${{ secrets.PHONE_HOST }}
+          PHONE_SSH_PORT: ${{ secrets.PHONE_SSH_PORT }}
+          PHONE_SSH_USER: ${{ secrets.PHONE_SSH_USER }}
+          PHONE_SSH_PRIVATE_KEY: ${{ secrets.PHONE_SSH_PRIVATE_KEY }}
+          PHONE_SSH_KNOWN_HOSTS: ${{ secrets.PHONE_SSH_KNOWN_HOSTS }}
+        run: |
+          install -d -m 700 "$HOME/.ssh"
+          printf '%s\n' "$PHONE_SSH_PRIVATE_KEY" > "$HOME/.ssh/galaxy_a50"
+          chmod 600 "$HOME/.ssh/galaxy_a50"
+          printf '%s\n' "$PHONE_SSH_KNOWN_HOSTS" > "$HOME/.ssh/known_hosts"
+          cat >> "$HOME/.ssh/config" <<EOF
+          Host galaxy-a50
+            HostName $PHONE_HOST
+            User $PHONE_SSH_USER
+            Port $PHONE_SSH_PORT
+            IdentityFile $HOME/.ssh/galaxy_a50
+            IdentitiesOnly yes
+            StrictHostKeyChecking yes
+          EOF
+
+      - name: Open registry tunnel through SSH
+        if: ${{ github.event_name != 'pull_request' }}
+        run: |
+          ssh -fN -L 5000:127.0.0.1:5000 galaxy-a50
+          for attempt in {1..20}; do
+            if curl --fail --silent http://127.0.0.1:5000/v2/ >/dev/null; then
+              exit 0
+            fi
+            sleep 1
+          done
+          echo "Zot is not reachable through the SSH tunnel." >&2
+          exit 1
+
+      - name: Set up QEMU for ARM64
+        uses: docker/setup-qemu-action@v3
+
+      - name: Set up Buildx
+        uses: docker/setup-buildx-action@v3
+        with:
+          driver-opts: network=host
+
+      - name: Install Helm
+        uses: azure/setup-helm@v4
+
+      - name: Run reusable pipeline
+        env:
+          APP_DIR: ${{ github.workspace }}
+          REPORTS_DIR: ${{ github.workspace }}/reports
+          HELM_CHART: ${{ github.workspace }}/.chart/${{ env.CHART_APP_PATH }}
+          ROUTER_CHART: ${{ github.workspace }}/.chart/${{ env.CHART_ROUTER_PATH }}
+          NAMESPACE: ${{ vars.APP_NAMESPACE || 'apps' }}
+          SECURITY_GATE: enforce
+        run: |
+          pipeline_script=".pipeline/${PIPELINE_SUBPATH:+$PIPELINE_SUBPATH/}scripts/pipeline.sh"
+          args=()
+
+          if [[ "${{ github.event_name }}" == "pull_request" ]]; then
+            args+=(--no-publish --no-deploy)
+          elif [[ "${{ github.event_name }}" == "workflow_dispatch" && "${{ inputs.deploy }}" == "true" ]]; then
+            track="${{ inputs.track }}"
+            args+=(--track "$track" --values "$APP_DIR/deploy/values-$track.yaml")
+            if [[ "${{ inputs.promote }}" == "true" ]]; then
+              args+=(--promote)
+            fi
+          else
+            args+=(--no-deploy)
+          fi
+
+          bash "$pipeline_script" "${args[@]}"
+
+      - name: Upload reports
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: pipeline-reports
+          path: reports/
+          if-no-files-found: ignore
+          retention-days: 7

@@ -1,0 +1,148 @@
+# Spring pipeline repository
+
+Scripts reutilizáveis de CI/CD para aplicações Spring Boot. Repositório
+próprio (`spring-pipeline-lab`,
+https://github.com/AugustoSavi/spring-pipeline-lab), consumido por qualquer repositório de aplicação
+via checkout do workflow (variáveis `PIPELINE_REPO`/`PIPELINE_REF`) ou clone
+local. Nada aqui assume pasta irmã: app e charts são indicados por variáveis.
+
+```text
+. (raiz deste repo)
+├── scripts/
+│   ├── lib.sh           # configuração e helpers
+│   ├── 00-preflight.sh  # valida ferramentas e imprime a configuração
+│   ├── 01-test.sh       # Maven test dentro de container
+│   ├── 02-build.sh      # imagem ARM64 com buildx
+│   ├── 03-scan.sh       # Trivy imagem + fontes + SBOM CycloneDX
+│   ├── 04-publish.sh    # docker push para o Zot
+│   ├── 05-deploy.sh     # Helm via túnel SSH até o k3s
+│   └── pipeline.sh      # orquestra todas as etapas
+├── examples/
+│   ├── env.example      # variáveis para execução local
+│   └── app-workflow.yml # template de workflow para o repo da aplicação
+└── README.md
+```
+
+## Fluxo
+
+```text
+Maven test -> build ARM64 -> Trivy (gate HIGH/CRITICAL) -> SBOM
+    -> docker push (Zot) -> Helm upgrade -> helm test (/ping)
+```
+
+O pipeline para em qualquer falha (`set -euo pipefail`) e nunca publica uma
+imagem reprovada no scan.
+
+## Uso local
+
+Clone os repos da app e dos charts em qualquer caminho e aponte
+`APP_DIR`/`HELM_CHART`/`ROUTER_CHART` para eles (ver `examples/env.example`).
+Os exemplos abaixo assumem os três clones irmãos em `~/Documentos`
+(`spring-app-ping-lab`, `spring-charts-lab`, `spring-pipeline-lab`):
+
+```sh
+cp examples/env.example .env.local   # ajuste os caminhos; nunca versione
+set -a; source .env.local; set +a
+
+./scripts/pipeline.sh --track blue \
+  --values "$APP_DIR/deploy/values-blue.yaml" --promote
+```
+
+`--chart`/`HELM_CHART` são obrigatórios para deploy e
+`--router-chart`/`ROUTER_CHART` para `--promote` (sem default de monorepo);
+o workflow do repo app injeta esses caminhos a partir dos checkouts.
+
+Ou etapa por etapa:
+
+```sh
+APP_DIR=../spring-app-ping-lab ./scripts/01-test.sh
+APP_DIR=../spring-app-ping-lab IMAGE_REPO=localhost:5000/spring-app ./scripts/02-build.sh
+APP_DIR=../spring-app-ping-lab IMAGE_REPO=localhost:5000/spring-app ./scripts/03-scan.sh
+APP_DIR=../spring-app-ping-lab IMAGE_REPO=localhost:5000/spring-app ./scripts/04-publish.sh
+HELM_CHART=../spring-charts-lab/spring-app ./scripts/05-deploy.sh
+```
+
+## Variáveis
+
+| Variável | Default | Uso |
+| --- | --- | --- |
+| `APP_DIR` | `$PWD` | raiz da aplicação (com `pom.xml` e `Dockerfile`). |
+| `IMAGE_REPO` | `localhost:5000/spring-app` | repositório no Zot (default do app demo; ajuste por app). |
+| `IMAGE_TITLE` | basename de `IMAGE_REPO` | label OCI `title` da imagem. |
+| `APP_NAME` | `spring-app` | `app.kubernetes.io/name` esperado pelo router. |
+| `IMAGE_TAG` | `GITHUB_SHA` ou `git rev-parse` | tag imutável. |
+| `PLATFORM` | `linux/arm64` | plataforma da imagem. |
+| `REPORTS_DIR` | `$PWD/reports` | logs, scans, SBOM e resumo. |
+| `MAVEN_IMAGE` | `maven:3.9-eclipse-temurin-21` | imagem do build/teste. |
+| `TRIVY_IMAGE` | `aquasec/trivy:0.77.0` | versão fixa do scanner. |
+| `TRIVY_SEVERITY` | `HIGH,CRITICAL` | severidades bloqueantes. |
+| `TRIVY_IGNORE_UNFIXED` | `false` | não ignorar vulnerabilidades sem correção. |
+| `SECURITY_GATE` | `enforce` | `report` só registra, sem bloquear. |
+| `DOCKER_SOCK` | `/var/run/docker.sock` | socket usado pelo Trivy. |
+| `SSH_HOST` | `galaxy-a50` | host Tailscale/LAN do Galaxy. |
+| `SSH_PORT` | `8022` | porta SSH do Termux. |
+| `SSH_USER` | `u0_a260` | usuário do Termux. |
+| `K3S_BIN` | `/data/k3s/bin/k3s` | binário do k3s no Galaxy. |
+| `KUBECONFIG_REMOTE` | `/data/k3s/kubeconfig.yaml` | kubeconfig no Galaxy. |
+| `API_LOCAL_PORT` | `16443` | porta local do túnel para a API. |
+| `HELM_CHART` | — (obrigatório p/ deploy) | caminho do chart `spring-app` clonado. |
+| `ROUTER_CHART` | — (obrigatório p/ `--promote`) | caminho do chart `spring-router` clonado. |
+| `NAMESPACE` | `apps` | namespace do deploy. |
+| `RELEASE` | `${APP_NAME}[-track]` | release Helm. |
+| `HELM_ATOMIC` | `true` | rollback automático em falha. |
+| `HELM_TESTS` | `true` | executa `helm test` após o deploy. |
+
+## Registry e k3s
+
+O pipeline usa `localhost:5000` como referência da imagem. No runner, essa
+porta é um túnel SSH para o Zot do Galaxy; no k3s, `localhost:5000` é o próprio
+Zot. O `registries.yaml` do k3s precisa declarar esse mirror como HTTP:
+
+```yaml
+mirrors:
+  "localhost:5000":
+    endpoint:
+      - "http://127.0.0.1:5000"
+```
+
+O deploy abre um túnel separado para `127.0.0.1:6443` (API do k3s), copia o
+kubeconfig por SSH, troca o `server` para a porta local e roda o Helm. Nenhum
+Helm/kubectl é necessário no celular.
+
+## Flags do pipeline
+
+```text
+--no-deploy          para depois do publish
+--no-publish         mantém a imagem apenas local
+--skip-tests         não roda Maven
+--skip-scan          não roda Trivy
+--tag TAG            tag imutável
+--track blue|green   trilha blue/green
+--promote            aponta o spring-router para a trilha
+--chart PATH         chart spring-app
+--router-chart PATH  chart spring-router
+--values PATH        values do app
+--namespace NS       namespace
+--release NAME       release
+```
+
+## Rollback
+
+```sh
+# volta a imagem anterior na trilha
+helm -n apps history spring-app-blue
+helm -n apps rollback spring-app-blue <revision>
+
+# volta o tráfego para a outra trilha (ajuste o caminho do repo de charts)
+helm -n apps upgrade spring-router ../spring-charts-lab/spring-router \
+  --set appName=spring-app --set activeTrack=green
+```
+
+## Segurança
+
+- Não há credenciais nos scripts nem nos values; `.env.local` (a partir de
+  `examples/env.example`) está no `.gitignore` e nunca deve ser versionado.
+- Zot é HTTP sem autenticação; use apenas na rede local/Tailnet e não exponha a
+  porta `5000` na internet.
+- O gate HIGH/CRITICAL é bloqueante por padrão. Exceções devem ser
+  documentadas e revisadas, não silenciadas com `SECURITY_GATE=report`.
