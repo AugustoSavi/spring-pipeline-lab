@@ -16,6 +16,7 @@ charts são indicados por variáveis/inputs.
 │   ├── 03-scan.sh       # Trivy imagem + fontes + SBOM CycloneDX
 │   ├── 04-publish.sh    # docker push para o Zot
 │   ├── 05-deploy.sh     # Helm via túnel SSH até o k3s (app e/ou router)
+│   ├── 06-hpa.sh        # ajuste do HPA sem redeploy (helm --reuse-values)
 │   ├── gh-summary.sh    # monta o summary do job no GitHub Actions (status, versão, Trivy)
 │   ├── maven-settings.xml # mirror do Maven Central (evita HTTP 429)
 │   └── pipeline.sh      # orquestra todas as etapas (+ modos deploy/promote)
@@ -24,10 +25,12 @@ charts são indicados por variáveis/inputs.
 │   └── workflows/       # templates de caller (fino) para o repo da aplicação:
 │       ├── build.yml    #   chama o reusable build deste repo
 │       ├── deploy.yml   #   chama o reusable deploy deste repo
+│       ├── hpa.yml      #   chama o reusable hpa deste repo
 │       └── promote.yml  #   chama o reusable promote deste repo
 ├── .github/workflows/   # reusable workflows (workflow_call) de verdade:
 │   ├── build.yml        #   test -> build -> scan -> publish (jobs com needs)
 │   ├── deploy.yml       #   deploy manual de imagem já publicada
+│   ├── hpa.yml          #   ajuste manual do HPA (min/max pods), sem redeploy
 │   └── promote.yml      #   promote manual no router, sem reimplantar
 └── README.md
 ```
@@ -48,13 +51,15 @@ os principais CRITICAL/HIGH, secrets nos fontes (sem valores) e o tamanho
 do SBOM. O `reports/summary.md` local (`pipeline.sh`) traz os mesmos dados
 resumidos (status, versão, commit, branch, contagens do Trivy).
 
-No GitHub Actions o fluxo é dividido em três **reusable workflows**
+No GitHub Actions o fluxo é dividido em quatro **reusable workflows**
 (`workflow_call`) mantidos neste repo (`.github/workflows/`): `build.yml`
 roda as etapas acima em jobs encadeados
 (`test → build → scan → publish`, cada um com `needs` no anterior) e publica
 a imagem; `deploy.yml` implanta a imagem já publicada com
 `pipeline.sh --deploy-only`; `promote.yml` aponta o router com
-`pipeline.sh --promote-only`, sem reimplantar a app. O repo da aplicação só
+`pipeline.sh --promote-only`, sem reimplantar a app; `hpa.yml` ajusta só o
+HPA da release implantada (`pipeline.sh --hpa-only`, `helm upgrade
+--reuse-values`). O repo da aplicação só
 precisa de callers finos (templates em `examples/workflows/`) que definem os
 gatilhos — push/PR/manual — e chamam os reusables com `uses:` +
 `secrets: inherit`, passando repos/refs/namespace como inputs. Nos templates
@@ -110,6 +115,10 @@ mesmos usados pelos workflows manuais de deploy/promote:
 # só promote no router (a app NÃO é reimplantada)
 ./scripts/pipeline.sh --promote-only --track green \
   --router-chart ../spring-charts-lab/spring-router
+
+# só ajuste do HPA (mínimo de pods; max/target opcionais, 0 = manter)
+./scripts/pipeline.sh --hpa-only --track green --min-replicas 2 \
+  --chart ../spring-charts-lab/spring-app
 ```
 
 ## Variáveis
@@ -126,6 +135,9 @@ mesmos usados pelos workflows manuais de deploy/promote:
 | `MAVEN_IMAGE` | `maven:3.9-eclipse-temurin-21` | imagem do build/teste. |
 | `MAVEN_SETTINGS` | `scripts/maven-settings.xml` | settings do Maven no teste (mirror do Maven Central). |
 | `DEPLOY_APP` | `true` | `false` pula a release da app no `05-deploy.sh` (promote-only). |
+| `HPA_MIN_REPLICAS` | — (obrigatório no `--hpa-only`) | `minReplicas` desejado (>= 1). |
+| `HPA_MAX_REPLICAS` | — | `maxReplicas` desejado; vazio/0 mantém (ou vira o mínimo se menor). |
+| `HPA_TARGET_CPU` | — | CPU alvo do HPA (%); vazio/0 mantém o atual. |
 | `TRIVY_IMAGE` | `aquasec/trivy:0.77.0` | versão fixa do scanner. |
 | `TRIVY_SEVERITY` | `HIGH,CRITICAL` | severidades bloqueantes. |
 | `TRIVY_IGNORE_UNFIXED` | `false` | não ignorar vulnerabilidades sem correção. |
@@ -170,6 +182,10 @@ Helm/kubectl é necessário no celular.
 --skip-scan          não roda Trivy
 --deploy-only        só deploy de imagem já publicada (pula o resto)
 --promote-only       só promote no router (DEPLOY_APP=false)
+--hpa-only           só ajusta o HPA da release (sem redeploy)
+--min-replicas N     mínimo de pods do HPA (obrigatório no --hpa-only)
+--max-replicas N     máximo de pods (0 = manter)
+--target-cpu N       CPU alvo do HPA em % (0 = manter)
 --tag TAG            tag imutável
 --track blue|green   trilha blue/green
 --promote            aponta o spring-router para a trilha

@@ -1,0 +1,182 @@
+name: Adjust HPA (reusable)
+
+# Reusable workflow (workflow_call) mantido neste repo (spring-pipeline-lab).
+# O repo da app só tem um caller fino com o dispatch manual (track/min/max).
+# Ajusta APENAS o HPA da release já implantada (helm upgrade --reuse-values
+# via pipeline.sh --hpa-only): não troca a imagem nem reimplanta a app.
+# Obs.: permissions/concurrency ficam no caller (o reusable herda do caller).
+on:
+  workflow_call:
+    inputs:
+      track:
+        description: Blue/Green track whose HPA will be adjusted
+        required: true
+        type: string
+      min_replicas:
+        description: Minimum pods (minReplicas do HPA)
+        required: true
+        type: number
+      max_replicas:
+        description: Maximum pods (0 = manter o atual; se menor que o mínimo, vira o mínimo)
+        required: false
+        type: number
+        default: 0
+      target_cpu:
+        description: CPU target percentage (0 = manter o atual)
+        required: false
+        type: number
+        default: 0
+      app_namespace:
+        required: false
+        type: string
+        default: apps
+      pipeline_repo:
+        required: false
+        type: string
+        default: AugustoSavi/spring-pipeline-lab
+      pipeline_ref:
+        required: false
+        type: string
+        default: main
+      pipeline_subpath:
+        required: false
+        type: string
+        default: ""
+      chart_repo:
+        required: false
+        type: string
+        default: AugustoSavi/spring-charts-lab
+      chart_ref:
+        required: false
+        type: string
+        default: main
+      chart_app_path:
+        required: false
+        type: string
+        default: spring-app
+    secrets:
+      REPO_TOKEN:
+        required: false
+      TS_OAUTH_CLIENT_ID:
+        required: false
+      TS_OAUTH_SECRET:
+        required: false
+      PHONE_HOST:
+        required: false
+      PHONE_SSH_PORT:
+        required: false
+      PHONE_SSH_USER:
+        required: false
+      PHONE_SSH_PRIVATE_KEY:
+        required: false
+      PHONE_SSH_KNOWN_HOSTS:
+        required: false
+
+jobs:
+  hpa:
+    name: Adjust HPA ${{ inputs.track }} (min=${{ inputs.min_replicas }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Check out application
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Check out reusable pipeline
+        uses: actions/checkout@v4
+        with:
+          repository: ${{ inputs.pipeline_repo }}
+          ref: ${{ inputs.pipeline_ref }}
+          path: .pipeline
+          token: ${{ secrets.REPO_TOKEN || github.token }}
+          persist-credentials: false
+
+      - name: Check out reusable charts
+        uses: actions/checkout@v4
+        with:
+          repository: ${{ inputs.chart_repo }}
+          ref: ${{ inputs.chart_ref }}
+          path: .chart
+          token: ${{ secrets.REPO_TOKEN || github.token }}
+          persist-credentials: false
+
+      - name: Connect to Tailscale
+        uses: tailscale/github-action@v4
+        with:
+          oauth-client-id: ${{ secrets.TS_OAUTH_CLIENT_ID }}
+          oauth-secret: ${{ secrets.TS_OAUTH_SECRET }}
+          tags: tag:ci
+
+      - name: Configure SSH access to Galaxy
+        env:
+          PHONE_HOST: ${{ secrets.PHONE_HOST }}
+          PHONE_SSH_PORT: ${{ secrets.PHONE_SSH_PORT }}
+          PHONE_SSH_USER: ${{ secrets.PHONE_SSH_USER }}
+          PHONE_SSH_PRIVATE_KEY: ${{ secrets.PHONE_SSH_PRIVATE_KEY }}
+          PHONE_SSH_KNOWN_HOSTS: ${{ secrets.PHONE_SSH_KNOWN_HOSTS }}
+        run: |
+          install -d -m 700 "$HOME/.ssh"
+          printf '%s\n' "$PHONE_SSH_PRIVATE_KEY" > "$HOME/.ssh/galaxy_a50"
+          chmod 600 "$HOME/.ssh/galaxy_a50"
+          printf '%s\n' "$PHONE_SSH_KNOWN_HOSTS" > "$HOME/.ssh/known_hosts"
+          cat >> "$HOME/.ssh/config" <<EOF
+          Host galaxy-a50
+            HostName $PHONE_HOST
+            User $PHONE_SSH_USER
+            Port $PHONE_SSH_PORT
+            IdentityFile $HOME/.ssh/galaxy_a50
+            IdentitiesOnly yes
+            StrictHostKeyChecking yes
+          EOF
+
+      - name: Install Helm
+        uses: azure/setup-helm@v4
+
+      - name: Adjust HPA min replicas
+        env:
+          APP_DIR: ${{ github.workspace }}
+          REPORTS_DIR: ${{ github.workspace }}/reports
+          PIPELINE_SUBPATH: ${{ inputs.pipeline_subpath }}
+          HELM_CHART: ${{ github.workspace }}/.chart/${{ inputs.chart_app_path }}
+          NAMESPACE: ${{ inputs.app_namespace }}
+          HPA_TRACK: ${{ inputs.track }}
+          HPA_MIN: ${{ inputs.min_replicas }}
+          HPA_MAX: ${{ inputs.max_replicas }}
+          HPA_CPU: ${{ inputs.target_cpu }}
+        run: |
+          pipeline_script=".pipeline/${PIPELINE_SUBPATH:+$PIPELINE_SUBPATH/}scripts/pipeline.sh"
+          bash "$pipeline_script" --hpa-only \
+            --track "$HPA_TRACK" \
+            --min-replicas "$HPA_MIN" \
+            --max-replicas "$HPA_MAX" \
+            --target-cpu "$HPA_CPU"
+
+      - name: Write job summary
+        if: always()
+        env:
+          JOB_STATUS: ${{ job.status }}
+          EVENT_NAME: ${{ github.event_name }}
+          REF_NAME: ${{ github.ref_name }}
+          ACTOR: ${{ github.actor }}
+          COMMIT_SHA: ${{ github.sha }}
+          COMMIT_MESSAGE: ${{ github.event.head_commit.message || github.event.pull_request.title || '' }}
+          PIPELINE_REF: ${{ inputs.pipeline_ref }}
+          REPORTS_DIR: ${{ github.workspace }}/reports
+          REPORT_ARTIFACT: hpa-reports-${{ github.run_attempt }}
+          TRACK: ${{ inputs.track }}
+          NAMESPACE: ${{ inputs.app_namespace }}
+          RELEASE_NAME: spring-app-${{ inputs.track }}
+          HPA_MIN_REPLICAS: ${{ inputs.min_replicas }}
+          HPA_MAX_REPLICAS: ${{ inputs.max_replicas }}
+          HPA_TARGET_CPU: ${{ inputs.target_cpu }}
+        run: bash .pipeline/scripts/gh-summary.sh hpa
+
+      - name: Upload reports
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: hpa-reports-${{ github.run_attempt }}
+          path: reports/
+          if-no-files-found: ignore
+          retention-days: 7

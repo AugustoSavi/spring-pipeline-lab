@@ -11,6 +11,10 @@ SKIP_SCAN=false
 RELEASE_EXPLICIT=false
 DEPLOY_ONLY=false
 PROMOTE_ONLY=false
+HPA_ONLY=false
+HPA_MIN_REPLICAS="${HPA_MIN_REPLICAS:-}"
+HPA_MAX_REPLICAS="${HPA_MAX_REPLICAS:-}"
+HPA_TARGET_CPU="${HPA_TARGET_CPU:-}"
 
 usage() {
   cat <<'EOF'
@@ -24,6 +28,11 @@ Uso: pipeline.sh [opções]
                        (pula testes, build, scan e publish; use --tag)
   --promote-only       só o promote no router (DEPLOY_APP=false; a app
                        não é reimplantada)
+  --hpa-only           só ajusta o HPA da release implantada (sem
+                       redeploy; preserva imagem e values atuais)
+  --min-replicas N     mínimo de pods do HPA p/ --hpa-only (obrigatório)
+  --max-replicas N     máximo de pods (default: manter; 0 = manter)
+  --target-cpu N       CPU alvo do HPA em % (default: manter; 0 = manter)
   --tag TAG            sobrescreve IMAGE_TAG (default: git/GITHUB_SHA)
   --track blue|green   label/imagem da trilha blue/green
   --promote            aponta o spring-router para a trilha
@@ -40,7 +49,7 @@ Uso: pipeline.sh [opções]
 Variáveis principais: APP_DIR, IMAGE_REPO, PLATFORM, REPORTS_DIR,
 MAVEN_IMAGE, TRIVY_IMAGE, SECURITY_GATE, SSH_HOST, SSH_PORT, SSH_USER,
 K3S_BIN, KUBECONFIG_REMOTE, API_LOCAL_PORT, HELM_CHART, ROUTER_CHART,
-APP_NAME.
+APP_NAME, HPA_MIN_REPLICAS, HPA_MAX_REPLICAS, HPA_TARGET_CPU.
 EOF
 }
 
@@ -52,6 +61,10 @@ while [[ $# -gt 0 ]]; do
     --skip-scan) SKIP_SCAN=true ;;
     --deploy-only) DEPLOY_ONLY=true ;;
     --promote-only) PROMOTE_ONLY=true ;;
+    --hpa-only) HPA_ONLY=true ;;
+    --min-replicas) HPA_MIN_REPLICAS="${2:?--min-replicas exige um valor}"; shift ;;
+    --max-replicas) HPA_MAX_REPLICAS="${2:?--max-replicas exige um valor}"; shift ;;
+    --target-cpu) HPA_TARGET_CPU="${2:?--target-cpu exige um valor}"; shift ;;
     --tag) IMAGE_TAG="${2:?--tag exige um valor}"; shift ;;
     --track) TRACK="${2:?--track exige blue|green}"; shift ;;
     --promote) PROMOTE=true ;;
@@ -67,7 +80,8 @@ while [[ $# -gt 0 ]]; do
 done
 
 export NO_DEPLOY NO_PUBLISH SKIP_TESTS SKIP_SCAN
-export DEPLOY_ONLY PROMOTE_ONLY
+export DEPLOY_ONLY PROMOTE_ONLY HPA_ONLY
+export HPA_MIN_REPLICAS HPA_MAX_REPLICAS HPA_TARGET_CPU
 export IMAGE_TAG="${IMAGE_TAG:-}"
 export TRACK="${TRACK:-}"
 export PROMOTE="${PROMOTE:-false}"
@@ -92,6 +106,33 @@ if [[ "$PROMOTE_ONLY" == true ]]; then
   PROMOTE=true
   DEPLOY_APP=false
 fi
+
+# Modo hpa-only: executa apenas o 06-hpa.sh sobre a release já implantada.
+if [[ "$HPA_ONLY" == true ]]; then
+  if [[ "$DEPLOY_ONLY" == true || "$PROMOTE_ONLY" == true || "$PROMOTE" == true ]]; then
+    die "--hpa-only é mutuamente exclusivo com --deploy-only/--promote-only/--promote"
+  fi
+  if [[ "$NO_DEPLOY" == true ]]; then
+    die "--hpa-only não combina com --no-deploy"
+  fi
+  NO_PUBLISH=true
+  export NO_PUBLISH
+  [[ -n "$HPA_MIN_REPLICAS" ]] || die "--hpa-only exige --min-replicas N (>= 1)"
+  [[ "$HPA_MIN_REPLICAS" =~ ^[0-9]+$ ]] || die "--min-replicas deve ser inteiro >= 1 (recebido: $HPA_MIN_REPLICAS)"
+  [[ "$HPA_MIN_REPLICAS" =~ ^0+$ ]] && die "--min-replicas deve ser >= 1 (recebido: $HPA_MIN_REPLICAS)"
+  if [[ -n "$HPA_MAX_REPLICAS" && "$HPA_MAX_REPLICAS" != "0" ]]; then
+    [[ "$HPA_MAX_REPLICAS" =~ ^[0-9]+$ ]] || die "--max-replicas deve ser inteiro >= 0 ou 0 p/ manter (recebido: $HPA_MAX_REPLICAS)"
+    if ((10#$HPA_MAX_REPLICAS < 10#$HPA_MIN_REPLICAS)); then
+      die "--max-replicas ($HPA_MAX_REPLICAS) não pode ser menor que --min-replicas ($HPA_MIN_REPLICAS)"
+    fi
+  fi
+  if [[ -n "$HPA_TARGET_CPU" && "$HPA_TARGET_CPU" != "0" ]]; then
+    [[ "$HPA_TARGET_CPU" =~ ^[0-9]+$ ]] || die "--target-cpu deve ser inteiro entre 1 e 100 ou 0 p/ manter (recebido: $HPA_TARGET_CPU)"
+    if ((10#$HPA_TARGET_CPU < 1 || 10#$HPA_TARGET_CPU > 100)); then
+      die "--target-cpu deve estar entre 1 e 100 (recebido: $HPA_TARGET_CPU)"
+    fi
+  fi
+fi
 # Normaliza DEPLOY_APP para "true"/"false" (is_true vem do lib.sh).
 if is_true "$DEPLOY_APP"; then
   DEPLOY_APP=true
@@ -103,11 +144,14 @@ export PROMOTE DEPLOY_APP
 # Sem default de monorepo: cada repo é clonado separadamente, então os
 # caminhos dos charts vêm do workflow (--chart/--router-chart ou
 # HELM_CHART/ROUTER_CHART). Falhar cedo evita build/teste à toa.
-if [[ -z "$HELM_CHART" && "$NO_DEPLOY" == false && "$DEPLOY_APP" == true ]]; then
+if [[ -z "$HELM_CHART" && "$NO_DEPLOY" == false && "$DEPLOY_APP" == true && "$HPA_ONLY" == false ]]; then
   die "defina o chart da aplicação com --chart PATH ou HELM_CHART=PATH (deploy)"
 fi
 if [[ -z "$ROUTER_CHART" && "$PROMOTE" == true ]]; then
   die "defina o chart do router com --router-chart PATH ou ROUTER_CHART=PATH (--promote)"
+fi
+if [[ "$HPA_ONLY" == true && -z "$HELM_CHART" ]]; then
+  die "defina o chart da aplicação com --chart PATH ou HELM_CHART=PATH (--hpa-only)"
 fi
 if [[ -n "$TRACK" && "$RELEASE_EXPLICIT" == false ]]; then
   RELEASE="${APP_NAME}-${TRACK}"
@@ -132,6 +176,8 @@ summary() {
     mode="deploy-only"
   elif [[ "$PROMOTE_ONLY" == true ]]; then
     mode="promote-only"
+  elif [[ "$HPA_ONLY" == true ]]; then
+    mode="hpa-only"
   fi
   if [[ "$mode" != "completo" ]]; then
     tests_state="ignorado (modo $mode)"
@@ -147,6 +193,8 @@ summary() {
     deploy_state="ignorado"
   elif [[ "$mode" == "promote-only" ]]; then
     deploy_state="promote do router (app não reimplantada)"
+  elif [[ "$mode" == "hpa-only" ]]; then
+    deploy_state="ajuste de HPA (sem redeploy)"
   fi
   local commit_ref="${GITHUB_SHA:-}"
   if [[ -z "$commit_ref" ]]; then
@@ -204,7 +252,9 @@ run_step() {
   "$@"
 }
 
-if [[ "$DEPLOY_ONLY" == true || "$PROMOTE_ONLY" == true ]]; then
+if [[ "$HPA_ONLY" == true ]]; then
+  run_step "ajuste de HPA no k3s (sem redeploy)" "$SCRIPT_DIR/06-hpa.sh"
+elif [[ "$DEPLOY_ONLY" == true || "$PROMOTE_ONLY" == true ]]; then
   # Modes used by the manual deploy/promote workflows: the image was already
   # tested, scanned and published by the build workflow. Only 05-deploy.sh
   # runs (with DEPLOY_APP=false in promote-only mode).

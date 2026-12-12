@@ -50,6 +50,7 @@ run_summary() {
     publish) title="Publicação no Zot" ;;
     deploy) title="Deploy no k3s" ;;
     promote) title="Promote no router" ;;
+    hpa) title="Ajuste de HPA" ;;
     *) [[ -n "$MODE" ]] && title="$MODE" ;;
   esac
 
@@ -230,6 +231,31 @@ PY
       printf '| Service estável | `%s` %s → 80 |\n' "${ROUTER_SERVICE_TYPE:-NodePort}" "${ROUTER_NODEPORT:-30080}"
       printf '| App reimplantada | não (só o router) |\n'
       printf '\n'
+      ;;
+    hpa)
+      printf '### HPA\n\n'
+      printf '| Campo | Valor |\n| --- | --- |\n'
+      [[ -n "${TRACK:-}" ]] && printf '| Trilha | `%s` |\n' "$TRACK"
+      [[ -n "${RELEASE_NAME:-}" ]] && printf '| Release Helm | `%s` |\n' "$RELEASE_NAME"
+      [[ -n "${NAMESPACE:-}" ]] && printf '| Namespace | `%s` |\n' "$NAMESPACE"
+      [[ -n "${HPA_MIN_REPLICAS:-}" ]] && printf '| minReplicas desejado | `%s` |\n' "$HPA_MIN_REPLICAS"
+      if [[ -n "${HPA_MAX_REPLICAS:-}" && "$HPA_MAX_REPLICAS" != "0" ]]; then
+        printf '| maxReplicas desejado | `%s` |\n' "$HPA_MAX_REPLICAS"
+      else
+        printf '| maxReplicas desejado | manter o atual (ou o mínimo, se menor) |\n'
+      fi
+      if [[ -n "${HPA_TARGET_CPU:-}" && "$HPA_TARGET_CPU" != "0" ]]; then
+        printf '| CPU alvo desejada | `%s%%` |\n' "$HPA_TARGET_CPU"
+      else
+        printf '| CPU alvo desejada | manter a atual |\n'
+      fi
+      printf '| App reimplantada | não (só o HPA, via `helm upgrade --reuse-values`) |\n'
+      printf '\n'
+      if [[ -f "$REPORTS_DIR/hpa-change.txt" ]]; then
+        printf '**Antes/depois:**\n\n```text\n'
+        cat "$REPORTS_DIR/hpa-change.txt" 2>/dev/null || true
+        printf '```\n\n'
+      fi
       ;;
   esac
 

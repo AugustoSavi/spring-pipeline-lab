@@ -1,0 +1,61 @@
+name: Adjust HPA
+
+# Caller fino do reusable workflow de HPA do repo spring-pipeline-lab.
+# Manual: altera o número mínimo de pods (minReplicas) da trilha já
+# implantada, sem reimplantar a app (helm upgrade --reuse-values).
+# Defaults podem ser sobrescritos por vars do GitHub (Settings → Variables).
+on:
+  workflow_dispatch:
+    inputs:
+      track:
+        description: Blue/Green track (release já implantada)
+        required: true
+        default: green
+        type: choice
+        options:
+          - green
+          - blue
+      min_replicas:
+        description: Minimum pods (HPA minReplicas, >= 1)
+        required: true
+        default: 1
+        type: number
+      max_replicas:
+        description: Maximum pods (0 = manter o atual; se menor que o mínimo, vira o mínimo)
+        required: false
+        default: 0
+        type: number
+      target_cpu:
+        description: CPU target percentage (0 = manter o atual)
+        required: false
+        default: 0
+        type: number
+
+permissions:
+  contents: read
+
+# Mesmo grupo de deploy/promote: alterações no cluster nunca rodam ao mesmo
+# tempo na mesma ref; um espera o outro terminar.
+concurrency:
+  group: spring-k3s-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  hpa:
+    name: Adjust HPA ${{ inputs.track }} (min=${{ inputs.min_replicas }})
+    uses: AugustoSavi/spring-pipeline-lab/.github/workflows/hpa.yml@main
+    with:
+      track: ${{ inputs.track }}
+      min_replicas: ${{ inputs.min_replicas }}
+      max_replicas: ${{ inputs.max_replicas }}
+      target_cpu: ${{ inputs.target_cpu }}
+      app_namespace: ${{ vars.APP_NAMESPACE || 'apps' }}
+      # Repo do pipeline é sempre este lab (hardcode); a ref segue a branch
+      # selecionada no dispatch (vars.PIPELINE_REF, se criada, sobrescreve).
+      pipeline_repo: AugustoSavi/spring-pipeline-lab
+      pipeline_ref: ${{ vars.PIPELINE_REF || github.ref_name }}
+      pipeline_subpath: ${{ vars.PIPELINE_SUBPATH }}
+      chart_repo: ${{ vars.CHART_REPO || 'AugustoSavi/spring-charts-lab' }}
+      chart_ref: ${{ vars.CHART_REF || 'main' }}
+      chart_app_path: ${{ vars.CHART_APP_PATH || 'spring-app' }}
+    secrets: inherit
