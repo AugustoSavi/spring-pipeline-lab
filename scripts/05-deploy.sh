@@ -4,8 +4,12 @@
 set -euo pipefail
 source "$(dirname "$0")/lib.sh"
 
-[[ -n "$HELM_CHART" ]] || die "defina HELM_CHART com o caminho do chart"
-[[ -d "$HELM_CHART" ]] || die "HELM_CHART não é um diretório: $HELM_CHART"
+# DEPLOY_APP=false (pipeline.sh --promote-only) pula a release da app e
+# só executa o bloco de promote do router mais abaixo.
+if is_true "$DEPLOY_APP"; then
+  [[ -n "$HELM_CHART" ]] || die "defina HELM_CHART com o caminho do chart"
+  [[ -d "$HELM_CHART" ]] || die "HELM_CHART não é um diretório: $HELM_CHART"
+fi
 require_cmd helm
 require_cmd ssh
 require_cmd curl
@@ -74,34 +78,39 @@ grep -q "server: https://127.0.0.1:${API_LOCAL_PORT}" "$TMP_DIR/kubeconfig" ||
   die "não foi possível reescrever o server do kubeconfig"
 
 HELM_KUBE=(--namespace "$NAMESPACE" --kubeconfig "$TMP_DIR/kubeconfig")
-HELM_ARGS=(
-  upgrade --install "$RELEASE" "$HELM_CHART"
-  "${HELM_KUBE[@]}"
-  --create-namespace
-  --set-string "image.repository=$IMAGE_REPO"
-  --set-string "image.tag=$IMAGE_TAG"
-  --wait
-  --timeout "$HELM_TIMEOUT"
-  --history-max 5
-)
 
-if is_true "$HELM_ATOMIC"; then
-  HELM_ARGS+=("${HELM_ROLLBACK[@]}")
-fi
-if [[ -n "$VALUES_FILE" ]]; then
-  [[ -f "$VALUES_FILE" ]] || die "VALUES_FILE não existe: $VALUES_FILE"
-  HELM_ARGS+=(--values "$VALUES_FILE")
-fi
-if [[ -n "$TRACK" ]]; then
-  HELM_ARGS+=(--set-string "track=$TRACK")
-fi
+if is_true "$DEPLOY_APP"; then
+  HELM_ARGS=(
+    upgrade --install "$RELEASE" "$HELM_CHART"
+    "${HELM_KUBE[@]}"
+    --create-namespace
+    --set-string "image.repository=$IMAGE_REPO"
+    --set-string "image.tag=$IMAGE_TAG"
+    --wait
+    --timeout "$HELM_TIMEOUT"
+    --history-max 5
+  )
 
-log "helm upgrade --install $RELEASE ($IMAGE)"
-helm "${HELM_ARGS[@]}"
+  if is_true "$HELM_ATOMIC"; then
+    HELM_ARGS+=("${HELM_ROLLBACK[@]}")
+  fi
+  if [[ -n "$VALUES_FILE" ]]; then
+    [[ -f "$VALUES_FILE" ]] || die "VALUES_FILE não existe: $VALUES_FILE"
+    HELM_ARGS+=(--values "$VALUES_FILE")
+  fi
+  if [[ -n "$TRACK" ]]; then
+    HELM_ARGS+=(--set-string "track=$TRACK")
+  fi
 
-if is_true "$HELM_TESTS"; then
-  log "helm test $RELEASE"
-  helm test "$RELEASE" "${HELM_KUBE[@]}" --timeout 120s --logs
+  log "helm upgrade --install $RELEASE ($IMAGE)"
+  helm "${HELM_ARGS[@]}"
+
+  if is_true "$HELM_TESTS"; then
+    log "helm test $RELEASE"
+    helm test "$RELEASE" "${HELM_KUBE[@]}" --timeout 120s --logs
+  fi
+else
+  log "DEPLOY_APP=false: pulando o deploy da app; só o promote do router roda"
 fi
 
 if is_true "$PROMOTE"; then

@@ -1,0 +1,51 @@
+name: Deploy to k3s
+
+# Caller fino do reusable workflow de deploy do repo spring-pipeline-lab.
+# Manual: rode depois que o build terminar com sucesso. Defaults dos inputs
+# podem ser sobrescritos por vars do GitHub (Settings → Variables).
+on:
+  workflow_dispatch:
+    inputs:
+      track:
+        description: Blue/Green track to deploy
+        required: true
+        default: green
+        type: choice
+        options:
+          - green
+          - blue
+      image_tag:
+        description: >
+          Tag já publicada no Zot pelo build (default: SHA do commit
+          selecionado neste dispatch, ex.: main após o build)
+        required: false
+        default: ""
+        type: string
+
+permissions:
+  contents: read
+
+# Mesmo grupo do promote.yml: deploy e promote nunca rodam ao mesmo tempo
+# na mesma ref; um espera o outro terminar.
+concurrency:
+  group: spring-k3s-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    name: Deploy ${{ inputs.track }}
+    uses: AugustoSavi/spring-pipeline-lab/.github/workflows/deploy.yml@main
+    with:
+      track: ${{ inputs.track }}
+      image_tag: ${{ inputs.image_tag }}
+      app_namespace: ${{ vars.APP_NAMESPACE || 'apps' }}
+      # Repo do pipeline é sempre este lab (hardcode); a ref segue a branch
+      # selecionada no dispatch (vars.PIPELINE_REF, se criada, sobrescreve).
+      pipeline_repo: AugustoSavi/spring-pipeline-lab
+      pipeline_ref: ${{ vars.PIPELINE_REF || github.ref_name }}
+      pipeline_subpath: ${{ vars.PIPELINE_SUBPATH }}
+      chart_repo: ${{ vars.CHART_REPO || 'AugustoSavi/spring-charts-lab' }}
+      chart_ref: ${{ vars.CHART_REF || 'main' }}
+      chart_app_path: ${{ vars.CHART_APP_PATH || 'spring-app' }}
+      image_repo: ${{ vars.IMAGE_REPO || 'localhost:5000/spring-app' }}
+    secrets: inherit

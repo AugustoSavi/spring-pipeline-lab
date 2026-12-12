@@ -3,8 +3,8 @@
 Scripts reutilizáveis de CI/CD para aplicações Spring Boot. Repositório
 próprio (`spring-pipeline-lab`,
 https://github.com/AugustoSavi/spring-pipeline-lab), consumido por qualquer repositório de aplicação
-via checkout do workflow (variáveis `PIPELINE_REPO`/`PIPELINE_REF`) ou clone
-local. Nada aqui assume pasta irmã: app e charts são indicados por variáveis.
+via checkout do workflow ou clone local. Nada aqui assume pasta irmã: app e
+charts são indicados por variáveis/inputs.
 
 ```text
 . (raiz deste repo)
@@ -15,11 +15,19 @@ local. Nada aqui assume pasta irmã: app e charts são indicados por variáveis.
 │   ├── 02-build.sh      # imagem ARM64 com buildx
 │   ├── 03-scan.sh       # Trivy imagem + fontes + SBOM CycloneDX
 │   ├── 04-publish.sh    # docker push para o Zot
-│   ├── 05-deploy.sh     # Helm via túnel SSH até o k3s
-│   └── pipeline.sh      # orquestra todas as etapas
+│   ├── 05-deploy.sh     # Helm via túnel SSH até o k3s (app e/ou router)
+│   ├── maven-settings.xml # mirror do Maven Central (evita HTTP 429)
+│   └── pipeline.sh      # orquestra todas as etapas (+ modos deploy/promote)
 ├── examples/
 │   ├── env.example      # variáveis para execução local
-│   └── app-workflow.yml # template de workflow para o repo da aplicação
+│   └── workflows/       # templates de caller (fino) para o repo da aplicação:
+│       ├── build.yml    #   chama o reusable build deste repo
+│       ├── deploy.yml   #   chama o reusable deploy deste repo
+│       └── promote.yml  #   chama o reusable promote deste repo
+├── .github/workflows/   # reusable workflows (workflow_call) de verdade:
+│   ├── build.yml        #   test -> build -> scan -> publish (jobs com needs)
+│   ├── deploy.yml       #   deploy manual de imagem já publicada
+│   └── promote.yml      #   promote manual no router, sem reimplantar
 └── README.md
 ```
 
@@ -32,6 +40,27 @@ Maven test -> build ARM64 -> Trivy (gate HIGH/CRITICAL) -> SBOM
 
 O pipeline para em qualquer falha (`set -euo pipefail`) e nunca publica uma
 imagem reprovada no scan.
+
+No GitHub Actions o fluxo é dividido em três **reusable workflows**
+(`workflow_call`) mantidos neste repo (`.github/workflows/`): `build.yml`
+roda as etapas acima em jobs encadeados
+(`test → build → scan → publish`, cada um com `needs` no anterior) e publica
+a imagem; `deploy.yml` implanta a imagem já publicada com
+`pipeline.sh --deploy-only`; `promote.yml` aponta o router com
+`pipeline.sh --promote-only`, sem reimplantar a app. O repo da aplicação só
+precisa de callers finos (templates em `examples/workflows/`) que definem os
+gatilhos — push/PR/manual — e chamam os reusables com `uses:` +
+`secrets: inherit`, passando repos/refs/namespace como inputs. Nos templates
+deste lab o repo do pipeline é hardcode (`AugustoSavi/spring-pipeline-lab`) e
+a ref dos scripts segue a branch do caller (push/dispatch: branch atual; PR:
+branch base) — para rodar o caller numa branch `X` da app, crie a branch `X`
+neste repo ou fixe a ref com a variable `PIPELINE_REF` no caller.
+
+O Maven usa mirror do Maven Central (Google) via `scripts/maven-settings.xml`
+e retry com backoff no `01-test.sh`: o host padrão devolve HTTP 429 com
+frequência a partir de runners de CI compartilhados. O `Dockerfile` da app
+também copia o seu `maven-settings.xml` e usa cache mount do repositório
+local — mantenha os dois mirrors iguais.
 
 ## Uso local
 
@@ -62,6 +91,20 @@ APP_DIR=../spring-app-ping-lab IMAGE_REPO=localhost:5000/spring-app ./scripts/04
 HELM_CHART=../spring-charts-lab/spring-app ./scripts/05-deploy.sh
 ```
 
+Modos para operar sobre uma imagem **já publicada** (release do build), os
+mesmos usados pelos workflows manuais de deploy/promote:
+
+```sh
+# só deploy da trilha (imagem já no Zot; --tag é a tag publicada)
+./scripts/pipeline.sh --deploy-only --tag <tag-publicada> --track green \
+  --chart ../spring-charts-lab/spring-app \
+  --values "$APP_DIR/deploy/values-green.yaml"
+
+# só promote no router (a app NÃO é reimplantada)
+./scripts/pipeline.sh --promote-only --track green \
+  --router-chart ../spring-charts-lab/spring-router
+```
+
 ## Variáveis
 
 | Variável | Default | Uso |
@@ -74,6 +117,8 @@ HELM_CHART=../spring-charts-lab/spring-app ./scripts/05-deploy.sh
 | `PLATFORM` | `linux/arm64` | plataforma da imagem. |
 | `REPORTS_DIR` | `$PWD/reports` | logs, scans, SBOM e resumo. |
 | `MAVEN_IMAGE` | `maven:3.9-eclipse-temurin-21` | imagem do build/teste. |
+| `MAVEN_SETTINGS` | `scripts/maven-settings.xml` | settings do Maven no teste (mirror do Maven Central). |
+| `DEPLOY_APP` | `true` | `false` pula a release da app no `05-deploy.sh` (promote-only). |
 | `TRIVY_IMAGE` | `aquasec/trivy:0.77.0` | versão fixa do scanner. |
 | `TRIVY_SEVERITY` | `HIGH,CRITICAL` | severidades bloqueantes. |
 | `TRIVY_IGNORE_UNFIXED` | `false` | não ignorar vulnerabilidades sem correção. |
@@ -116,6 +161,8 @@ Helm/kubectl é necessário no celular.
 --no-publish         mantém a imagem apenas local
 --skip-tests         não roda Maven
 --skip-scan          não roda Trivy
+--deploy-only        só deploy de imagem já publicada (pula o resto)
+--promote-only       só promote no router (DEPLOY_APP=false)
 --tag TAG            tag imutável
 --track blue|green   trilha blue/green
 --promote            aponta o spring-router para a trilha

@@ -1,0 +1,148 @@
+name: Promote track (reusable)
+
+# Reusable workflow (workflow_call) mantido neste repo (spring-pipeline-lab).
+# O repo da app só tem um caller fino com o dispatch manual (track).
+# Aponta o Service estável spring-router para a trilha escolhida, sem
+# reimplantar a app (pipeline.sh --promote-only / DEPLOY_APP=false).
+# Obs.: permissions/concurrency ficam no caller (o reusable herda do caller).
+on:
+  workflow_call:
+    inputs:
+      track:
+        description: Track to receive traffic (must already be deployed)
+        required: true
+        type: string
+      app_namespace:
+        required: false
+        type: string
+        default: apps
+      pipeline_repo:
+        required: false
+        type: string
+        default: AugustoSavi/spring-pipeline-lab
+      pipeline_ref:
+        required: false
+        type: string
+        default: main
+      pipeline_subpath:
+        required: false
+        type: string
+        default: ""
+      chart_repo:
+        required: false
+        type: string
+        default: AugustoSavi/spring-charts-lab
+      chart_ref:
+        required: false
+        type: string
+        default: main
+      chart_router_path:
+        required: false
+        type: string
+        default: spring-router
+      image_repo:
+        required: false
+        type: string
+        default: localhost:5000/spring-app
+    secrets:
+      REPO_TOKEN:
+        required: false
+      TS_OAUTH_CLIENT_ID:
+        required: false
+      TS_OAUTH_SECRET:
+        required: false
+      PHONE_HOST:
+        required: false
+      PHONE_SSH_PORT:
+        required: false
+      PHONE_SSH_USER:
+        required: false
+      PHONE_SSH_PRIVATE_KEY:
+        required: false
+      PHONE_SSH_KNOWN_HOSTS:
+        required: false
+
+jobs:
+  promote:
+    name: Promote ${{ inputs.track }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Check out application
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Check out reusable pipeline
+        uses: actions/checkout@v4
+        with:
+          repository: ${{ inputs.pipeline_repo }}
+          ref: ${{ inputs.pipeline_ref }}
+          path: .pipeline
+          token: ${{ secrets.REPO_TOKEN || github.token }}
+          persist-credentials: false
+
+      - name: Check out reusable charts
+        uses: actions/checkout@v4
+        with:
+          repository: ${{ inputs.chart_repo }}
+          ref: ${{ inputs.chart_ref }}
+          path: .chart
+          token: ${{ secrets.REPO_TOKEN || github.token }}
+          persist-credentials: false
+
+      - name: Connect to Tailscale
+        uses: tailscale/github-action@v4
+        with:
+          oauth-client-id: ${{ secrets.TS_OAUTH_CLIENT_ID }}
+          oauth-secret: ${{ secrets.TS_OAUTH_SECRET }}
+          tags: tag:ci
+
+      - name: Configure SSH access to Galaxy
+        env:
+          PHONE_HOST: ${{ secrets.PHONE_HOST }}
+          PHONE_SSH_PORT: ${{ secrets.PHONE_SSH_PORT }}
+          PHONE_SSH_USER: ${{ secrets.PHONE_SSH_USER }}
+          PHONE_SSH_PRIVATE_KEY: ${{ secrets.PHONE_SSH_PRIVATE_KEY }}
+          PHONE_SSH_KNOWN_HOSTS: ${{ secrets.PHONE_SSH_KNOWN_HOSTS }}
+        run: |
+          install -d -m 700 "$HOME/.ssh"
+          printf '%s\n' "$PHONE_SSH_PRIVATE_KEY" > "$HOME/.ssh/galaxy_a50"
+          chmod 600 "$HOME/.ssh/galaxy_a50"
+          printf '%s\n' "$PHONE_SSH_KNOWN_HOSTS" > "$HOME/.ssh/known_hosts"
+          cat >> "$HOME/.ssh/config" <<EOF
+          Host galaxy-a50
+            HostName $PHONE_HOST
+            User $PHONE_SSH_USER
+            Port $PHONE_SSH_PORT
+            IdentityFile $HOME/.ssh/galaxy_a50
+            IdentitiesOnly yes
+            StrictHostKeyChecking yes
+          EOF
+
+      - name: Install Helm
+        uses: azure/setup-helm@v4
+
+      - name: Promote track on router
+        env:
+          APP_DIR: ${{ github.workspace }}
+          REPORTS_DIR: ${{ github.workspace }}/reports
+          PIPELINE_SUBPATH: ${{ inputs.pipeline_subpath }}
+          IMAGE_REPO: ${{ inputs.image_repo }}
+          ROUTER_CHART: ${{ github.workspace }}/.chart/${{ inputs.chart_router_path }}
+          ROUTER_SERVICE_TYPE: NodePort
+          ROUTER_NODEPORT: "30080"
+          NAMESPACE: ${{ inputs.app_namespace }}
+          PROMOTE_TRACK: ${{ inputs.track }}
+        run: |
+          pipeline_script=".pipeline/${PIPELINE_SUBPATH:+$PIPELINE_SUBPATH/}scripts/pipeline.sh"
+          bash "$pipeline_script" --promote-only --track "$PROMOTE_TRACK"
+
+      - name: Upload reports
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: promote-reports-${{ github.run_attempt }}
+          path: reports/
+          if-no-files-found: ignore
+          retention-days: 7

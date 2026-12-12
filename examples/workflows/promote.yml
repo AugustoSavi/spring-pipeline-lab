@@ -1,0 +1,44 @@
+name: Promote track
+
+# Caller fino do reusable workflow de promote do repo spring-pipeline-lab.
+# Manual: rode depois do deploy terminar com sucesso. Aponta o spring-router
+# para a trilha sem reimplantar a app. Defaults podem ser sobrescritos por
+# vars do GitHub (Settings → Variables).
+on:
+  workflow_dispatch:
+    inputs:
+      track:
+        description: Track to receive traffic (must already be deployed)
+        required: true
+        default: green
+        type: choice
+        options:
+          - green
+          - blue
+
+permissions:
+  contents: read
+
+# Mesmo grupo do deploy.yml: deploy e promote nunca rodam ao mesmo tempo
+# na mesma ref; um espera o outro terminar.
+concurrency:
+  group: spring-k3s-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  promote:
+    name: Promote ${{ inputs.track }}
+    uses: AugustoSavi/spring-pipeline-lab/.github/workflows/promote.yml@main
+    with:
+      track: ${{ inputs.track }}
+      app_namespace: ${{ vars.APP_NAMESPACE || 'apps' }}
+      # Repo do pipeline é sempre este lab (hardcode); a ref segue a branch
+      # selecionada no dispatch (vars.PIPELINE_REF, se criada, sobrescreve).
+      pipeline_repo: AugustoSavi/spring-pipeline-lab
+      pipeline_ref: ${{ vars.PIPELINE_REF || github.ref_name }}
+      pipeline_subpath: ${{ vars.PIPELINE_SUBPATH }}
+      chart_repo: ${{ vars.CHART_REPO || 'AugustoSavi/spring-charts-lab' }}
+      chart_ref: ${{ vars.CHART_REF || 'main' }}
+      chart_router_path: ${{ vars.CHART_ROUTER_PATH || 'spring-router' }}
+      image_repo: ${{ vars.IMAGE_REPO || 'localhost:5000/spring-app' }}
+    secrets: inherit

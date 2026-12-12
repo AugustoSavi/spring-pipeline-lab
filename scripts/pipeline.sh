@@ -9,6 +9,8 @@ NO_PUBLISH=false
 SKIP_TESTS=false
 SKIP_SCAN=false
 RELEASE_EXPLICIT=false
+DEPLOY_ONLY=false
+PROMOTE_ONLY=false
 
 usage() {
   cat <<'EOF'
@@ -18,6 +20,10 @@ Uso: pipeline.sh [opções]
   --no-publish         não publica a imagem (mantém local)
   --skip-tests         não executa o Maven
   --skip-scan          não executa o Trivy
+  --deploy-only        só o deploy no k3s de uma imagem já publicada
+                       (pula testes, build, scan e publish; use --tag)
+  --promote-only       só o promote no router (DEPLOY_APP=false; a app
+                       não é reimplantada)
   --tag TAG            sobrescreve IMAGE_TAG (default: git/GITHUB_SHA)
   --track blue|green   label/imagem da trilha blue/green
   --promote            aponta o spring-router para a trilha
@@ -44,6 +50,8 @@ while [[ $# -gt 0 ]]; do
     --no-publish) NO_PUBLISH=true ;;
     --skip-tests) SKIP_TESTS=true ;;
     --skip-scan) SKIP_SCAN=true ;;
+    --deploy-only) DEPLOY_ONLY=true ;;
+    --promote-only) PROMOTE_ONLY=true ;;
     --tag) IMAGE_TAG="${2:?--tag exige um valor}"; shift ;;
     --track) TRACK="${2:?--track exige blue|green}"; shift ;;
     --promote) PROMOTE=true ;;
@@ -59,16 +67,43 @@ while [[ $# -gt 0 ]]; do
 done
 
 export NO_DEPLOY NO_PUBLISH SKIP_TESTS SKIP_SCAN
+export DEPLOY_ONLY PROMOTE_ONLY
 export IMAGE_TAG="${IMAGE_TAG:-}"
 export TRACK="${TRACK:-}"
 export PROMOTE="${PROMOTE:-false}"
+export DEPLOY_APP="${DEPLOY_APP:-true}"
 
 source "$SCRIPT_DIR/lib.sh"
+
+# Modos deploy-only/promote-only: executam apenas o 05-deploy.sh sobre uma
+# imagem já publicada (release feita pelo workflow build). São mutuamente
+# exclusivos e incompatíveis com --no-deploy.
+if [[ "$DEPLOY_ONLY" == true && "$PROMOTE_ONLY" == true ]]; then
+  die "--deploy-only e --promote-only são mutuamente exclusivos"
+fi
+if [[ "$DEPLOY_ONLY" == true || "$PROMOTE_ONLY" == true ]]; then
+  if [[ "$NO_DEPLOY" == true ]]; then
+    die "--deploy-only/--promote-only não combinam com --no-deploy"
+  fi
+  NO_PUBLISH=true
+  export NO_PUBLISH
+fi
+if [[ "$PROMOTE_ONLY" == true ]]; then
+  PROMOTE=true
+  DEPLOY_APP=false
+fi
+# Normaliza DEPLOY_APP para "true"/"false" (is_true vem do lib.sh).
+if is_true "$DEPLOY_APP"; then
+  DEPLOY_APP=true
+else
+  DEPLOY_APP=false
+fi
+export PROMOTE DEPLOY_APP
 
 # Sem default de monorepo: cada repo é clonado separadamente, então os
 # caminhos dos charts vêm do workflow (--chart/--router-chart ou
 # HELM_CHART/ROUTER_CHART). Falhar cedo evita build/teste à toa.
-if [[ -z "$HELM_CHART" && "$NO_DEPLOY" == false ]]; then
+if [[ -z "$HELM_CHART" && "$NO_DEPLOY" == false && "$DEPLOY_APP" == true ]]; then
   die "defina o chart da aplicação com --chart PATH ou HELM_CHART=PATH (deploy)"
 fi
 if [[ -z "$ROUTER_CHART" && "$PROMOTE" == true ]]; then
@@ -87,8 +122,31 @@ STATUS="sucesso"
 summary() {
   local code=$?
   local elapsed=$(( $(date +%s) - START_TS ))
+  local mode="completo"
+  local tests_state="executado" build_state="executado" scan_state="executado"
+  local publish_state="executado" deploy_state="executado"
   if [[ $code -ne 0 ]]; then
     STATUS="falha (exit $code)"
+  fi
+  if [[ "$DEPLOY_ONLY" == true ]]; then
+    mode="deploy-only"
+  elif [[ "$PROMOTE_ONLY" == true ]]; then
+    mode="promote-only"
+  fi
+  if [[ "$mode" != "completo" ]]; then
+    tests_state="ignorado (modo $mode)"
+    build_state="ignorado (modo $mode)"
+    scan_state="ignorado (modo $mode)"
+    publish_state="ignorado (modo $mode)"
+  else
+    [[ "$SKIP_TESTS" == true ]] && tests_state="ignorado"
+    [[ "$SKIP_SCAN" == true ]] && scan_state="ignorado"
+    [[ "$NO_PUBLISH" == true ]] && publish_state="ignorado"
+  fi
+  if [[ "$NO_DEPLOY" == true ]]; then
+    deploy_state="ignorado"
+  elif [[ "$mode" == "promote-only" ]]; then
+    deploy_state="promote do router (app não reimplantada)"
   fi
   mkdir -p "$REPORTS_DIR"
   {
@@ -96,6 +154,7 @@ summary() {
     echo
     echo "- imagem: \`$IMAGE\`"
     echo "- plataforma: \`$PLATFORM\`"
+    echo "- modo: \`$mode\`"
     echo "- track: \`${TRACK:-standalone}\`"
     echo "- release: \`$RELEASE\`"
     echo "- status: **$STATUS**"
@@ -104,11 +163,11 @@ summary() {
     echo
     echo "## Etapas"
     echo
-    printf -- '- testes: %s\n' "$([[ "$SKIP_TESTS" == true ]] && echo ignorado || echo executado)"
-    printf -- '- build: executado\n'
-    printf -- '- scan: %s\n' "$([[ "$SKIP_SCAN" == true ]] && echo ignorado || echo executado)"
-    printf -- '- publish: %s\n' "$([[ "$NO_PUBLISH" == true ]] && echo ignorado || echo executado)"
-    printf -- '- deploy: %s\n' "$([[ "$NO_DEPLOY" == true ]] && echo ignorado || echo executado)"
+    printf -- '- testes: %s\n' "$tests_state"
+    printf -- '- build: %s\n' "$build_state"
+    printf -- '- scan: %s\n' "$scan_state"
+    printf -- '- publish: %s\n' "$publish_state"
+    printf -- '- deploy: %s\n' "$deploy_state"
   } >"$REPORTS_DIR/summary.md"
 }
 trap summary EXIT
@@ -120,24 +179,31 @@ run_step() {
   "$@"
 }
 
-run_step "preflight" "$SCRIPT_DIR/00-preflight.sh"
+if [[ "$DEPLOY_ONLY" == true || "$PROMOTE_ONLY" == true ]]; then
+  # Modes used by the manual deploy/promote workflows: the image was already
+  # tested, scanned and published by the build workflow. Only 05-deploy.sh
+  # runs (with DEPLOY_APP=false in promote-only mode).
+  run_step "deploy/promote no k3s (imagem já publicada)" "$SCRIPT_DIR/05-deploy.sh"
+else
+  run_step "preflight" "$SCRIPT_DIR/00-preflight.sh"
 
-if [[ "$SKIP_TESTS" == false ]]; then
-  run_step "testes Maven" "$SCRIPT_DIR/01-test.sh"
-fi
+  if [[ "$SKIP_TESTS" == false ]]; then
+    run_step "testes Maven" "$SCRIPT_DIR/01-test.sh"
+  fi
 
-run_step "build da imagem" "$SCRIPT_DIR/02-build.sh"
+  run_step "build da imagem" "$SCRIPT_DIR/02-build.sh"
 
-if [[ "$SKIP_SCAN" == false ]]; then
-  run_step "scan de segurança" "$SCRIPT_DIR/03-scan.sh"
-fi
+  if [[ "$SKIP_SCAN" == false ]]; then
+    run_step "scan de segurança" "$SCRIPT_DIR/03-scan.sh"
+  fi
 
-if [[ "$NO_PUBLISH" == false ]]; then
-  run_step "publicação no registry" "$SCRIPT_DIR/04-publish.sh"
-fi
+  if [[ "$NO_PUBLISH" == false ]]; then
+    run_step "publicação no registry" "$SCRIPT_DIR/04-publish.sh"
+  fi
 
-if [[ "$NO_DEPLOY" == false ]]; then
-  run_step "deploy no k3s" "$SCRIPT_DIR/05-deploy.sh"
+  if [[ "$NO_DEPLOY" == false ]]; then
+    run_step "deploy no k3s" "$SCRIPT_DIR/05-deploy.sh"
+  fi
 fi
 
 log "pipeline concluído: $IMAGE"

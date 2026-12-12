@@ -1,0 +1,48 @@
+name: Build
+
+# Caller fino: os gatilhos (push/PR/manual) moram aqui, mas a lógica roda no
+# reusable workflow do repo spring-pipeline-lab. Defaults dos inputs abaixo
+# podem ser sobrescritos por vars do GitHub (Settings → Variables).
+on:
+  # Todas as branches: qualquer push nos paths abaixo dispara o build.
+  push:
+    paths:
+      - "src/**"
+      - "pom.xml"
+      - "maven-settings.xml"
+      - "Dockerfile"
+      - ".dockerignore"
+      - ".github/workflows/build.yml"
+  pull_request:
+  workflow_dispatch:
+    inputs:
+      publish:
+        description: Publish to Zot after scan (release)
+        required: true
+        default: true
+        type: boolean
+
+permissions:
+  contents: read
+
+concurrency:
+  group: spring-build-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  build:
+    name: Build (test, build, scan, publish)
+    uses: AugustoSavi/spring-pipeline-lab/.github/workflows/build.yml@main
+    with:
+      # Publica só no push da main ou no manual com publish=true; PR e
+      # push em outras branches só testam/buildam/escaneiam.
+      publish: ${{ (github.event_name == 'push' && github.ref_name == 'main') || (github.event_name == 'workflow_dispatch' && inputs.publish) }}
+      # Repo do pipeline é sempre este lab (hardcode).
+      pipeline_repo: AugustoSavi/spring-pipeline-lab
+      # Scripts do pipeline seguem a branch do caller: no PR usa a branch
+      # base (github.ref_name seria "<n>/merge"); push/dispatch usam a
+      # branch atual. vars.PIPELINE_REF, se criada, sobrescreve tudo.
+      pipeline_ref: ${{ vars.PIPELINE_REF || (github.event_name == 'pull_request' && github.base_ref || github.ref_name) }}
+      pipeline_subpath: ${{ vars.PIPELINE_SUBPATH }}
+      image_repo: ${{ vars.IMAGE_REPO || 'localhost:5000/spring-app' }}
+    secrets: inherit

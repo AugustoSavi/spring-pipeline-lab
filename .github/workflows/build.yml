@@ -1,0 +1,308 @@
+name: Build (reusable)
+
+# Reusable workflow (workflow_call) mantido neste repo (spring-pipeline-lab).
+# O repo da app só tem um caller fino que define os gatilhos (push/PR/manual)
+# e passa estes inputs + secrets. Release pipeline: testa, constrói a imagem
+# ARM64, escaneia (gate HIGH/CRITICAL) e publica no Zot. Cada job só roda se
+# o anterior tiver sucesso (needs). NÃO faz deploy: use os reusables
+# deploy.yml/promote.yml depois que este terminar com sucesso.
+# Obs.: permissions/concurrency ficam no caller (o reusable herda do caller).
+on:
+  workflow_call:
+    inputs:
+      publish:
+        description: Publish to Zot after scan (o caller já resolve push/PR/manual)
+        required: true
+        type: boolean
+      pipeline_repo:
+        required: false
+        type: string
+        default: AugustoSavi/spring-pipeline-lab
+      pipeline_ref:
+        required: false
+        type: string
+        default: main
+      pipeline_subpath:
+        required: false
+        type: string
+        default: ""
+      image_repo:
+        required: false
+        type: string
+        default: localhost:5000/spring-app
+      platform:
+        required: false
+        type: string
+        default: linux/arm64
+    secrets:
+      REPO_TOKEN:
+        required: false
+      TS_OAUTH_CLIENT_ID:
+        required: false
+      TS_OAUTH_SECRET:
+        required: false
+      PHONE_HOST:
+        required: false
+      PHONE_SSH_PORT:
+        required: false
+      PHONE_SSH_USER:
+        required: false
+      PHONE_SSH_PRIVATE_KEY:
+        required: false
+      PHONE_SSH_KNOWN_HOSTS:
+        required: false
+
+jobs:
+  test:
+    name: Test
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Check out application
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Check out reusable pipeline
+        uses: actions/checkout@v4
+        with:
+          repository: ${{ inputs.pipeline_repo }}
+          ref: ${{ inputs.pipeline_ref }}
+          path: .pipeline
+          token: ${{ secrets.REPO_TOKEN || github.token }}
+          persist-credentials: false
+
+      - name: Cache Maven repository
+        uses: actions/cache@v4
+        with:
+          path: ~/.m2/repository
+          key: ${{ runner.os }}-m2-${{ hashFiles('pom.xml', 'maven-settings.xml') }}
+          restore-keys: |
+            ${{ runner.os }}-m2-
+
+      - name: Run Maven tests
+        env:
+          APP_DIR: ${{ github.workspace }}
+          REPORTS_DIR: ${{ github.workspace }}/reports
+          PIPELINE_SUBPATH: ${{ inputs.pipeline_subpath }}
+          IMAGE_REPO: ${{ inputs.image_repo }}
+          IMAGE_TAG: ${{ github.sha }}
+          PLATFORM: ${{ inputs.platform }}
+          # Default do lib.sh ($HOME/.m2) de propósito: é o mesmo caminho
+          # restaurado/salvo pelo actions/cache acima.
+        run: |
+          pipeline_script=".pipeline/${PIPELINE_SUBPATH:+$PIPELINE_SUBPATH/}scripts/01-test.sh"
+          bash "$pipeline_script"
+
+      - name: Upload test reports
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: build-test-reports-${{ github.run_attempt }}
+          path: reports/
+          if-no-files-found: ignore
+          retention-days: 7
+
+  build:
+    name: Build image
+    needs: test
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - name: Check out application
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Check out reusable pipeline
+        uses: actions/checkout@v4
+        with:
+          repository: ${{ inputs.pipeline_repo }}
+          ref: ${{ inputs.pipeline_ref }}
+          path: .pipeline
+          token: ${{ secrets.REPO_TOKEN || github.token }}
+          persist-credentials: false
+
+      - name: Set up QEMU for ARM64
+        uses: docker/setup-qemu-action@v3
+
+      - name: Set up Buildx
+        uses: docker/setup-buildx-action@v3
+        with:
+          driver-opts: network=host
+
+      - name: Build ARM64 image
+        env:
+          APP_DIR: ${{ github.workspace }}
+          REPORTS_DIR: ${{ github.workspace }}/reports
+          PIPELINE_SUBPATH: ${{ inputs.pipeline_subpath }}
+          IMAGE_REPO: ${{ inputs.image_repo }}
+          IMAGE_TAG: ${{ github.sha }}
+          PLATFORM: ${{ inputs.platform }}
+        run: |
+          pipeline_script=".pipeline/${PIPELINE_SUBPATH:+$PIPELINE_SUBPATH/}scripts/02-build.sh"
+          bash "$pipeline_script"
+
+      - name: Export image artifact
+        env:
+          IMAGE_REPO: ${{ inputs.image_repo }}
+          IMAGE_TAG: ${{ github.sha }}
+        run: |
+          mkdir -p image-artifact
+          docker save "$IMAGE_REPO:$IMAGE_TAG" | gzip > image-artifact/image.tar.gz
+
+      - name: Upload image artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: spring-image-${{ github.sha }}-${{ github.run_attempt }}
+          path: image-artifact/image.tar.gz
+          if-no-files-found: error
+          retention-days: 1
+
+      - name: Upload build reports
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: build-reports-${{ github.run_attempt }}
+          path: reports/
+          if-no-files-found: ignore
+          retention-days: 7
+
+  scan:
+    name: Scan
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Check out application
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Check out reusable pipeline
+        uses: actions/checkout@v4
+        with:
+          repository: ${{ inputs.pipeline_repo }}
+          ref: ${{ inputs.pipeline_ref }}
+          path: .pipeline
+          token: ${{ secrets.REPO_TOKEN || github.token }}
+          persist-credentials: false
+
+      - name: Download built image
+        uses: actions/download-artifact@v4
+        with:
+          name: spring-image-${{ github.sha }}-${{ github.run_attempt }}
+          path: image-artifact
+
+      - name: Load built image
+        run: gzip -dc image-artifact/image.tar.gz | docker load
+
+      - name: Run Trivy scan and SBOM
+        env:
+          APP_DIR: ${{ github.workspace }}
+          REPORTS_DIR: ${{ github.workspace }}/reports
+          PIPELINE_SUBPATH: ${{ inputs.pipeline_subpath }}
+          IMAGE_REPO: ${{ inputs.image_repo }}
+          IMAGE_TAG: ${{ github.sha }}
+          PLATFORM: ${{ inputs.platform }}
+          SECURITY_GATE: enforce
+        run: |
+          pipeline_script=".pipeline/${PIPELINE_SUBPATH:+$PIPELINE_SUBPATH/}scripts/03-scan.sh"
+          bash "$pipeline_script"
+
+      - name: Upload scan reports
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: scan-reports-${{ github.run_attempt }}
+          path: reports/
+          if-no-files-found: ignore
+          retention-days: 7
+
+  publish:
+    name: Publish to Zot
+    needs: scan
+    # O caller já resolveu a regra (push=publish, PR=nunca, manual=input).
+    if: ${{ inputs.publish }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Check out reusable pipeline
+        uses: actions/checkout@v4
+        with:
+          repository: ${{ inputs.pipeline_repo }}
+          ref: ${{ inputs.pipeline_ref }}
+          path: .pipeline
+          token: ${{ secrets.REPO_TOKEN || github.token }}
+          persist-credentials: false
+
+      - name: Connect to Tailscale
+        uses: tailscale/github-action@v4
+        with:
+          oauth-client-id: ${{ secrets.TS_OAUTH_CLIENT_ID }}
+          oauth-secret: ${{ secrets.TS_OAUTH_SECRET }}
+          tags: tag:ci
+
+      - name: Configure SSH access to Galaxy
+        env:
+          PHONE_HOST: ${{ secrets.PHONE_HOST }}
+          PHONE_SSH_PORT: ${{ secrets.PHONE_SSH_PORT }}
+          PHONE_SSH_USER: ${{ secrets.PHONE_SSH_USER }}
+          PHONE_SSH_PRIVATE_KEY: ${{ secrets.PHONE_SSH_PRIVATE_KEY }}
+          PHONE_SSH_KNOWN_HOSTS: ${{ secrets.PHONE_SSH_KNOWN_HOSTS }}
+        run: |
+          install -d -m 700 "$HOME/.ssh"
+          printf '%s\n' "$PHONE_SSH_PRIVATE_KEY" > "$HOME/.ssh/galaxy_a50"
+          chmod 600 "$HOME/.ssh/galaxy_a50"
+          printf '%s\n' "$PHONE_SSH_KNOWN_HOSTS" > "$HOME/.ssh/known_hosts"
+          cat >> "$HOME/.ssh/config" <<EOF
+          Host galaxy-a50
+            HostName $PHONE_HOST
+            User $PHONE_SSH_USER
+            Port $PHONE_SSH_PORT
+            IdentityFile $HOME/.ssh/galaxy_a50
+            IdentitiesOnly yes
+            StrictHostKeyChecking yes
+          EOF
+
+      - name: Open registry tunnel through SSH
+        run: |
+          ssh -fN -L 5000:127.0.0.1:5000 galaxy-a50
+          for attempt in {1..20}; do
+            if curl --fail --silent http://127.0.0.1:5000/v2/ >/dev/null; then
+              exit 0
+            fi
+            sleep 1
+          done
+          echo "Zot is not reachable through the SSH tunnel." >&2
+          exit 1
+
+      - name: Download built image
+        uses: actions/download-artifact@v4
+        with:
+          name: spring-image-${{ github.sha }}-${{ github.run_attempt }}
+          path: image-artifact
+
+      - name: Load built image
+        run: gzip -dc image-artifact/image.tar.gz | docker load
+
+      - name: Publish image to Zot
+        env:
+          APP_DIR: ${{ github.workspace }}
+          REPORTS_DIR: ${{ github.workspace }}/reports
+          PIPELINE_SUBPATH: ${{ inputs.pipeline_subpath }}
+          IMAGE_REPO: ${{ inputs.image_repo }}
+          IMAGE_TAG: ${{ github.sha }}
+          PLATFORM: ${{ inputs.platform }}
+        run: |
+          pipeline_script=".pipeline/${PIPELINE_SUBPATH:+$PIPELINE_SUBPATH/}scripts/04-publish.sh"
+          bash "$pipeline_script"
+
+      - name: Upload publish reports
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: publish-reports-${{ github.run_attempt }}
+          path: reports/
+          if-no-files-found: ignore
+          retention-days: 7

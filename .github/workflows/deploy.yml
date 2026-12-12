@@ -1,0 +1,160 @@
+name: Deploy to k3s (reusable)
+
+# Reusable workflow (workflow_call) mantido neste repo (spring-pipeline-lab).
+# O repo da app só tem um caller fino com o dispatch manual (track/image_tag).
+# Implanta UMA trilha blue/green com uma imagem JÁ publicada pelo reusable
+# build.yml. Não promove o tráfego: para isso use promote.yml.
+# Obs.: permissions/concurrency ficam no caller (o reusable herda do caller).
+on:
+  workflow_call:
+    inputs:
+      track:
+        description: Blue/Green track to deploy
+        required: true
+        type: string
+      image_tag:
+        description: "Tag já publicada no Zot (default do caller: SHA do dispatch)"
+        required: false
+        type: string
+        default: ""
+      app_namespace:
+        required: false
+        type: string
+        default: apps
+      pipeline_repo:
+        required: false
+        type: string
+        default: AugustoSavi/spring-pipeline-lab
+      pipeline_ref:
+        required: false
+        type: string
+        default: main
+      pipeline_subpath:
+        required: false
+        type: string
+        default: ""
+      chart_repo:
+        required: false
+        type: string
+        default: AugustoSavi/spring-charts-lab
+      chart_ref:
+        required: false
+        type: string
+        default: main
+      chart_app_path:
+        required: false
+        type: string
+        default: spring-app
+      image_repo:
+        required: false
+        type: string
+        default: localhost:5000/spring-app
+    secrets:
+      REPO_TOKEN:
+        required: false
+      TS_OAUTH_CLIENT_ID:
+        required: false
+      TS_OAUTH_SECRET:
+        required: false
+      PHONE_HOST:
+        required: false
+      PHONE_SSH_PORT:
+        required: false
+      PHONE_SSH_USER:
+        required: false
+      PHONE_SSH_PRIVATE_KEY:
+        required: false
+      PHONE_SSH_KNOWN_HOSTS:
+        required: false
+
+jobs:
+  deploy:
+    name: Deploy ${{ inputs.track }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Check out application
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Check out reusable pipeline
+        uses: actions/checkout@v4
+        with:
+          repository: ${{ inputs.pipeline_repo }}
+          ref: ${{ inputs.pipeline_ref }}
+          path: .pipeline
+          token: ${{ secrets.REPO_TOKEN || github.token }}
+          persist-credentials: false
+
+      - name: Check out reusable charts
+        uses: actions/checkout@v4
+        with:
+          repository: ${{ inputs.chart_repo }}
+          ref: ${{ inputs.chart_ref }}
+          path: .chart
+          token: ${{ secrets.REPO_TOKEN || github.token }}
+          persist-credentials: false
+
+      - name: Connect to Tailscale
+        uses: tailscale/github-action@v4
+        with:
+          oauth-client-id: ${{ secrets.TS_OAUTH_CLIENT_ID }}
+          oauth-secret: ${{ secrets.TS_OAUTH_SECRET }}
+          tags: tag:ci
+
+      - name: Configure SSH access to Galaxy
+        env:
+          PHONE_HOST: ${{ secrets.PHONE_HOST }}
+          PHONE_SSH_PORT: ${{ secrets.PHONE_SSH_PORT }}
+          PHONE_SSH_USER: ${{ secrets.PHONE_SSH_USER }}
+          PHONE_SSH_PRIVATE_KEY: ${{ secrets.PHONE_SSH_PRIVATE_KEY }}
+          PHONE_SSH_KNOWN_HOSTS: ${{ secrets.PHONE_SSH_KNOWN_HOSTS }}
+        run: |
+          install -d -m 700 "$HOME/.ssh"
+          printf '%s\n' "$PHONE_SSH_PRIVATE_KEY" > "$HOME/.ssh/galaxy_a50"
+          chmod 600 "$HOME/.ssh/galaxy_a50"
+          printf '%s\n' "$PHONE_SSH_KNOWN_HOSTS" > "$HOME/.ssh/known_hosts"
+          cat >> "$HOME/.ssh/config" <<EOF
+          Host galaxy-a50
+            HostName $PHONE_HOST
+            User $PHONE_SSH_USER
+            Port $PHONE_SSH_PORT
+            IdentityFile $HOME/.ssh/galaxy_a50
+            IdentitiesOnly yes
+            StrictHostKeyChecking yes
+          EOF
+
+      - name: Install Helm
+        uses: azure/setup-helm@v4
+
+      - name: Deploy published image to track
+        env:
+          APP_DIR: ${{ github.workspace }}
+          REPORTS_DIR: ${{ github.workspace }}/reports
+          PIPELINE_SUBPATH: ${{ inputs.pipeline_subpath }}
+          IMAGE_REPO: ${{ inputs.image_repo }}
+          HELM_CHART: ${{ github.workspace }}/.chart/${{ inputs.chart_app_path }}
+          NAMESPACE: ${{ inputs.app_namespace }}
+          DEPLOY_TRACK: ${{ inputs.track }}
+          IMAGE_TAG_INPUT: ${{ inputs.image_tag }}
+        run: |
+          pipeline_script=".pipeline/${PIPELINE_SUBPATH:+$PIPELINE_SUBPATH/}scripts/pipeline.sh"
+          # Sem image_tag manual, usa o SHA do commit deste dispatch (o mesmo
+          # tag que o build.yml publica para esse commit).
+          image_tag="${IMAGE_TAG_INPUT:-$GITHUB_SHA}"
+          echo "Deploying $IMAGE_REPO:$image_tag to track $DEPLOY_TRACK"
+          bash "$pipeline_script" \
+            --deploy-only \
+            --tag "$image_tag" \
+            --track "$DEPLOY_TRACK" \
+            --values "$APP_DIR/deploy/values-$DEPLOY_TRACK.yaml"
+
+      - name: Upload reports
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: deploy-reports-${{ github.run_attempt }}
+          path: reports/
+          if-no-files-found: ignore
+          retention-days: 7
