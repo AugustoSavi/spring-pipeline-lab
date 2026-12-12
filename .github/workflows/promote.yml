@@ -138,6 +138,27 @@ jobs:
           pipeline_script=".pipeline/${PIPELINE_SUBPATH:+$PIPELINE_SUBPATH/}scripts/pipeline.sh"
           bash "$pipeline_script" --promote-only --track "$PROMOTE_TRACK"
 
+      - name: Write job summary
+        if: always()
+        env:
+          JOB_STATUS: ${{ job.status }}
+          EVENT_NAME: ${{ github.event_name }}
+          REF_NAME: ${{ github.ref_name }}
+          ACTOR: ${{ github.actor }}
+          COMMIT_SHA: ${{ github.sha }}
+          COMMIT_MESSAGE: ${{ github.event.head_commit.message || github.event.pull_request.title || '' }}
+          PIPELINE_REF: ${{ inputs.pipeline_ref }}
+          REPORTS_DIR: ${{ github.workspace }}/reports
+          REPORT_ARTIFACT: promote-reports-${{ github.run_attempt }}
+          IMAGE_REPO: ${{ inputs.image_repo }}
+          IMAGE_TAG: ${{ github.sha }}
+          TRACK: ${{ inputs.track }}
+          NAMESPACE: ${{ inputs.app_namespace }}
+          ROUTER_RELEASE: spring-router
+          ROUTER_SERVICE_TYPE: NodePort
+          ROUTER_NODEPORT: "30080"
+        run: bash .pipeline/scripts/gh-summary.sh promote
+
       - name: Upload reports
         if: always()
         uses: actions/upload-artifact@v4

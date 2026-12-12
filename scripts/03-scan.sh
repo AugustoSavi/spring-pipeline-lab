@@ -74,6 +74,17 @@ run_trivy fs \
 fs_status=$?
 set -e
 
+# JSON do scan de secrets (sem valores) para o resumo do Actions (gh-summary.sh).
+run_trivy fs \
+  --cache-dir /cache \
+  --scanners secret \
+  --skip-files '**/pom.xml' \
+  --skip-dirs '**/target/**' \
+  --skip-dirs '**/.git/**' \
+  --format json \
+  --output /reports/trivy-fs.json \
+  /src
+
 if [[ $image_status -ne 0 || $fs_status -ne 0 ]]; then
   if [[ "$SECURITY_GATE" == "enforce" ]]; then
     die "gate de segurança bloqueou a imagem (image=$image_status fs=$fs_status). Veja $REPORTS_DIR/trivy-*.txt"

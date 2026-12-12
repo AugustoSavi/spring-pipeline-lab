@@ -16,6 +16,7 @@ charts são indicados por variáveis/inputs.
 │   ├── 03-scan.sh       # Trivy imagem + fontes + SBOM CycloneDX
 │   ├── 04-publish.sh    # docker push para o Zot
 │   ├── 05-deploy.sh     # Helm via túnel SSH até o k3s (app e/ou router)
+│   ├── gh-summary.sh    # monta o summary do job no GitHub Actions (status, versão, Trivy)
 │   ├── maven-settings.xml # mirror do Maven Central (evita HTTP 429)
 │   └── pipeline.sh      # orquestra todas as etapas (+ modos deploy/promote)
 ├── examples/
@@ -39,7 +40,13 @@ Maven test -> build ARM64 -> Trivy (gate HIGH/CRITICAL) -> SBOM
 ```
 
 O pipeline para em qualquer falha (`set -euo pipefail`) e nunca publica uma
-imagem reprovada no scan.
+imagem reprovada no scan. Cada reusable escreve um **summary do job** no
+GitHub Actions (`scripts/gh-summary.sh`, etapa `always()`): status
+✅/❌/⏹️, workflow/evento/branch/commit/run, versão (tag) e imagem gerada,
+digest publicado, e no scan a tabela de achados do Trivy por severidade com
+os principais CRITICAL/HIGH, secrets nos fontes (sem valores) e o tamanho
+do SBOM. O `reports/summary.md` local (`pipeline.sh`) traz os mesmos dados
+resumidos (status, versão, commit, branch, contagens do Trivy).
 
 No GitHub Actions o fluxo é dividido em três **reusable workflows**
 (`workflow_call`) mantidos neste repo (`.github/workflows/`): `build.yml`

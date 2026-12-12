@@ -148,12 +148,37 @@ summary() {
   elif [[ "$mode" == "promote-only" ]]; then
     deploy_state="promote do router (app não reimplantada)"
   fi
+  local commit_ref="${GITHUB_SHA:-}"
+  if [[ -z "$commit_ref" ]]; then
+    commit_ref="$(git -C "$APP_DIR" rev-parse HEAD 2>/dev/null || true)"
+  fi
+  local branch_ref="${GITHUB_REF_NAME:-}"
+  if [[ -z "$branch_ref" ]]; then
+    branch_ref="$(git -C "$APP_DIR" branch --show-current 2>/dev/null || true)"
+  fi
+  local trivy_counts="não disponível (scan não executado ou sem relatório)"
+  if [[ -f "$REPORTS_DIR/trivy-image.json" ]] && command -v python3 >/dev/null 2>&1; then
+    local counts=""
+    counts="$(python3 -c 'import json,sys,collections; d=json.load(open(sys.argv[1])); c=collections.Counter((v.get("Severity") or "UNKNOWN").upper() for r in d.get("Results") or [] for v in r.get("Vulnerabilities") or []); print("CRITICAL %d, HIGH %d, MEDIUM %d, LOW %d, UNKNOWN %d (total %d)" % (c.get("CRITICAL",0),c.get("HIGH",0),c.get("MEDIUM",0),c.get("LOW",0),c.get("UNKNOWN",0),sum(c.values())))' "$REPORTS_DIR/trivy-image.json" 2>/dev/null || true)"
+    [[ -n "$counts" ]] && trivy_counts="$counts"
+  fi
+  local sbom_components="não disponível"
+  if [[ -f "$REPORTS_DIR/sbom.cdx.json" ]] && command -v python3 >/dev/null 2>&1; then
+    local sbom_count=""
+    sbom_count="$(python3 -c 'import json,sys; d=json.load(open(sys.argv[1])); print(len(d.get("components") or []))' "$REPORTS_DIR/sbom.cdx.json" 2>/dev/null || true)"
+    [[ -n "$sbom_count" ]] && sbom_components="$sbom_count componente(s)"
+  fi
   mkdir -p "$REPORTS_DIR"
   {
     echo "# Pipeline Spring"
     echo
     echo "- imagem: \`$IMAGE\`"
+    echo "- versão/tag da imagem: \`$IMAGE_TAG\`"
+    echo "- commit: \`${commit_ref:-não disponível}\`"
+    echo "- branch: \`${branch_ref:-não disponível}\`"
     echo "- plataforma: \`$PLATFORM\`"
+    echo "- Trivy (imagem): $trivy_counts"
+    echo "- SBOM CycloneDX: $sbom_components"
     echo "- modo: \`$mode\`"
     echo "- track: \`${TRACK:-standalone}\`"
     echo "- release: \`$RELEASE\`"

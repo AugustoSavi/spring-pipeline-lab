@@ -94,6 +94,23 @@ jobs:
           pipeline_script=".pipeline/${PIPELINE_SUBPATH:+$PIPELINE_SUBPATH/}scripts/01-test.sh"
           bash "$pipeline_script"
 
+      - name: Write job summary
+        if: always()
+        env:
+          JOB_STATUS: ${{ job.status }}
+          EVENT_NAME: ${{ github.event_name }}
+          REF_NAME: ${{ github.ref_name }}
+          ACTOR: ${{ github.actor }}
+          COMMIT_SHA: ${{ github.sha }}
+          COMMIT_MESSAGE: ${{ github.event.head_commit.message || github.event.pull_request.title || '' }}
+          PIPELINE_REF: ${{ inputs.pipeline_ref }}
+          REPORTS_DIR: ${{ github.workspace }}/reports
+          REPORT_ARTIFACT: build-test-reports-${{ github.run_attempt }}
+          IMAGE_REPO: ${{ inputs.image_repo }}
+          IMAGE_TAG: ${{ github.sha }}
+          PLATFORM: ${{ inputs.platform }}
+        run: bash .pipeline/scripts/gh-summary.sh test
+
       - name: Upload test reports
         if: always()
         uses: actions/upload-artifact@v4
@@ -159,6 +176,24 @@ jobs:
           if-no-files-found: error
           retention-days: 1
 
+      - name: Write job summary
+        if: always()
+        env:
+          JOB_STATUS: ${{ job.status }}
+          EVENT_NAME: ${{ github.event_name }}
+          REF_NAME: ${{ github.ref_name }}
+          ACTOR: ${{ github.actor }}
+          COMMIT_SHA: ${{ github.sha }}
+          COMMIT_MESSAGE: ${{ github.event.head_commit.message || github.event.pull_request.title || '' }}
+          PIPELINE_REF: ${{ inputs.pipeline_ref }}
+          REPORTS_DIR: ${{ github.workspace }}/reports
+          REPORT_ARTIFACT: build-reports-${{ github.run_attempt }}
+          IMAGE_REPO: ${{ inputs.image_repo }}
+          IMAGE_TAG: ${{ github.sha }}
+          PLATFORM: ${{ inputs.platform }}
+          IMAGE_ARTIFACT: spring-image-${{ github.sha }}-${{ github.run_attempt }}
+        run: bash .pipeline/scripts/gh-summary.sh build
+
       - name: Upload build reports
         if: always()
         uses: actions/upload-artifact@v4
@@ -209,6 +244,24 @@ jobs:
         run: |
           pipeline_script=".pipeline/${PIPELINE_SUBPATH:+$PIPELINE_SUBPATH/}scripts/03-scan.sh"
           bash "$pipeline_script"
+
+      - name: Write job summary
+        if: always()
+        env:
+          JOB_STATUS: ${{ job.status }}
+          EVENT_NAME: ${{ github.event_name }}
+          REF_NAME: ${{ github.ref_name }}
+          ACTOR: ${{ github.actor }}
+          COMMIT_SHA: ${{ github.sha }}
+          COMMIT_MESSAGE: ${{ github.event.head_commit.message || github.event.pull_request.title || '' }}
+          PIPELINE_REF: ${{ inputs.pipeline_ref }}
+          REPORTS_DIR: ${{ github.workspace }}/reports
+          REPORT_ARTIFACT: scan-reports-${{ github.run_attempt }}
+          IMAGE_REPO: ${{ inputs.image_repo }}
+          IMAGE_TAG: ${{ github.sha }}
+          PLATFORM: ${{ inputs.platform }}
+          SECURITY_GATE: enforce
+        run: bash .pipeline/scripts/gh-summary.sh scan
 
       - name: Upload scan reports
         if: always()
@@ -297,6 +350,23 @@ jobs:
         run: |
           pipeline_script=".pipeline/${PIPELINE_SUBPATH:+$PIPELINE_SUBPATH/}scripts/04-publish.sh"
           bash "$pipeline_script"
+
+      - name: Write job summary
+        if: always()
+        env:
+          JOB_STATUS: ${{ job.status }}
+          EVENT_NAME: ${{ github.event_name }}
+          REF_NAME: ${{ github.ref_name }}
+          ACTOR: ${{ github.actor }}
+          COMMIT_SHA: ${{ github.sha }}
+          COMMIT_MESSAGE: ${{ github.event.head_commit.message || github.event.pull_request.title || '' }}
+          PIPELINE_REF: ${{ inputs.pipeline_ref }}
+          REPORTS_DIR: ${{ github.workspace }}/reports
+          REPORT_ARTIFACT: publish-reports-${{ github.run_attempt }}
+          IMAGE_REPO: ${{ inputs.image_repo }}
+          IMAGE_TAG: ${{ github.sha }}
+          PLATFORM: ${{ inputs.platform }}
+        run: bash .pipeline/scripts/gh-summary.sh publish
 
       - name: Upload publish reports
         if: always()

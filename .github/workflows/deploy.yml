@@ -150,6 +150,26 @@ jobs:
             --track "$DEPLOY_TRACK" \
             --values "$APP_DIR/deploy/values-$DEPLOY_TRACK.yaml"
 
+      - name: Write job summary
+        if: always()
+        env:
+          JOB_STATUS: ${{ job.status }}
+          EVENT_NAME: ${{ github.event_name }}
+          REF_NAME: ${{ github.ref_name }}
+          ACTOR: ${{ github.actor }}
+          COMMIT_SHA: ${{ github.sha }}
+          COMMIT_MESSAGE: ${{ github.event.head_commit.message || github.event.pull_request.title || '' }}
+          PIPELINE_REF: ${{ inputs.pipeline_ref }}
+          REPORTS_DIR: ${{ github.workspace }}/reports
+          REPORT_ARTIFACT: deploy-reports-${{ github.run_attempt }}
+          IMAGE_REPO: ${{ inputs.image_repo }}
+          IMAGE_TAG: ${{ inputs.image_tag || github.sha }}
+          TRACK: ${{ inputs.track }}
+          NAMESPACE: ${{ inputs.app_namespace }}
+          RELEASE_NAME: spring-app-${{ inputs.track }}
+          VALUES_FILE: deploy/values-${{ inputs.track }}.yaml
+        run: bash .pipeline/scripts/gh-summary.sh deploy
+
       - name: Upload reports
         if: always()
         uses: actions/upload-artifact@v4
