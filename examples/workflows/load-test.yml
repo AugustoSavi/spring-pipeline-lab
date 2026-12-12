@@ -1,0 +1,55 @@
+name: Load test and scale report
+
+# Caller fino do reusable workflow de carga/escala do repo spring-pipeline-lab.
+# Manual: roda k6 contra a app implantada e publica o relatório de escala
+# (latência p95/p99, réplicas observadas, tempo até scale-out) como artefato.
+# Não implanta nada nem altera o HPA. Defaults podem ser sobrescritos por
+# vars do GitHub (Settings → Variables).
+on:
+  workflow_dispatch:
+    inputs:
+      track:
+        description: Trilha observada nos snapshots (release do HPA)
+        required: true
+        default: green
+        type: choice
+        options:
+          - green
+          - blue
+      duration_seconds:
+        description: Duração do sustain do k6, em segundos
+        required: false
+        default: 60
+        type: number
+      rate:
+        description: Taxa alvo do k6, em req/s (sustain)
+        required: false
+        default: 30
+        type: number
+
+permissions:
+  contents: read
+
+# Mesmo grupo de deploy/promote/HPA: a carga nunca roda ao mesmo tempo que
+# uma alteração no cluster na mesma ref — um espera o outro terminar.
+concurrency:
+  group: spring-k3s-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  load:
+    name: Load/scale ${{ inputs.track }} (${{ inputs.rate }} req/s, ${{ inputs.duration_seconds }}s)
+    uses: AugustoSavi/spring-pipeline-lab/.github/workflows/load-test.yml@main
+    with:
+      track: ${{ inputs.track }}
+      base_url: ${{ vars.LOAD_TEST_URL || 'http://galaxy-a50:30081' }}
+      duration_seconds: ${{ inputs.duration_seconds }}
+      rate: ${{ inputs.rate }}
+      app_namespace: ${{ vars.APP_NAMESPACE || 'apps' }}
+      app_name: ${{ vars.APP_NAME || 'spring-app' }}
+      # Repo do pipeline é sempre este lab (hardcode); a ref segue a branch
+      # selecionada no dispatch (vars.PIPELINE_REF, se criada, sobrescreve).
+      pipeline_repo: AugustoSavi/spring-pipeline-lab
+      pipeline_ref: ${{ vars.PIPELINE_REF || github.ref_name }}
+      pipeline_subpath: ${{ vars.PIPELINE_SUBPATH }}
+    secrets: inherit

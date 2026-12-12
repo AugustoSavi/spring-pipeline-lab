@@ -12,6 +12,10 @@ RELEASE_EXPLICIT=false
 DEPLOY_ONLY=false
 PROMOTE_ONLY=false
 HPA_ONLY=false
+LOAD_ONLY=false
+LOAD_TEST_URL="${LOAD_TEST_URL:-}"
+LOAD_TEST_DURATION="${LOAD_TEST_DURATION:-}"
+LOAD_TEST_RATE="${LOAD_TEST_RATE:-}"
 HPA_MIN_REPLICAS="${HPA_MIN_REPLICAS:-}"
 HPA_MAX_REPLICAS="${HPA_MAX_REPLICAS:-}"
 HPA_TARGET_CPU="${HPA_TARGET_CPU:-}"
@@ -30,6 +34,11 @@ Uso: pipeline.sh [opções]
                        não é reimplantada)
   --hpa-only           só ajusta o HPA da release implantada (sem
                        redeploy; preserva imagem e values atuais)
+  --load-only          só teste de carga k6 + snapshots do cluster
+                       (sem deploy; gera reports/scale-report.md)
+  --load-url URL       URL base do k6 (default: LOAD_TEST_URL)
+  --load-duration DUR  sustain do k6, ex.: 60s (default: LOAD_TEST_DURATION)
+  --load-rate N        req/s alvo no sustain (default: LOAD_TEST_RATE)
   --min-replicas N     mínimo de pods do HPA p/ --hpa-only (obrigatório)
   --max-replicas N     máximo de pods (default: manter; 0 = manter)
   --target-cpu N       CPU alvo do HPA em % (default: manter; 0 = manter)
@@ -49,7 +58,8 @@ Uso: pipeline.sh [opções]
 Variáveis principais: APP_DIR, IMAGE_REPO, PLATFORM, REPORTS_DIR,
 MAVEN_IMAGE, TRIVY_IMAGE, SECURITY_GATE, SSH_HOST, SSH_PORT, SSH_USER,
 K3S_BIN, KUBECONFIG_REMOTE, API_LOCAL_PORT, HELM_CHART, ROUTER_CHART,
-APP_NAME, HPA_MIN_REPLICAS, HPA_MAX_REPLICAS, HPA_TARGET_CPU.
+APP_NAME, HPA_MIN_REPLICAS, HPA_MAX_REPLICAS, HPA_TARGET_CPU,
+LOAD_TEST_URL, LOAD_TEST_DURATION, LOAD_TEST_RATE.
 EOF
 }
 
@@ -62,6 +72,10 @@ while [[ $# -gt 0 ]]; do
     --deploy-only) DEPLOY_ONLY=true ;;
     --promote-only) PROMOTE_ONLY=true ;;
     --hpa-only) HPA_ONLY=true ;;
+    --load-only) LOAD_ONLY=true ;;
+    --load-url) LOAD_TEST_URL="${2:?--load-url exige um valor}"; shift ;;
+    --load-duration) LOAD_TEST_DURATION="${2:?--load-duration exige um valor}"; shift ;;
+    --load-rate) LOAD_TEST_RATE="${2:?--load-rate exige um valor}"; shift ;;
     --min-replicas) HPA_MIN_REPLICAS="${2:?--min-replicas exige um valor}"; shift ;;
     --max-replicas) HPA_MAX_REPLICAS="${2:?--max-replicas exige um valor}"; shift ;;
     --target-cpu) HPA_TARGET_CPU="${2:?--target-cpu exige um valor}"; shift ;;
@@ -80,7 +94,13 @@ while [[ $# -gt 0 ]]; do
 done
 
 export NO_DEPLOY NO_PUBLISH SKIP_TESTS SKIP_SCAN
-export DEPLOY_ONLY PROMOTE_ONLY HPA_ONLY
+export DEPLOY_ONLY PROMOTE_ONLY HPA_ONLY LOAD_ONLY
+export LOAD_TEST_URL LOAD_TEST_DURATION LOAD_TEST_RATE
+# Vazios voltam aos defaults do lib.sh/07-load-test.sh.
+[[ -n "$LOAD_TEST_URL" ]] || LOAD_TEST_URL="http://galaxy-a50:30081"
+[[ -n "$LOAD_TEST_DURATION" ]] || LOAD_TEST_DURATION="60s"
+[[ -n "$LOAD_TEST_RATE" ]] || LOAD_TEST_RATE="30"
+export LOAD_TEST_URL LOAD_TEST_DURATION LOAD_TEST_RATE
 export HPA_MIN_REPLICAS HPA_MAX_REPLICAS HPA_TARGET_CPU
 export IMAGE_TAG="${IMAGE_TAG:-}"
 export TRACK="${TRACK:-}"
@@ -133,6 +153,20 @@ if [[ "$HPA_ONLY" == true ]]; then
     fi
   fi
 fi
+# Modo load-only: executa apenas o 07-load-test.sh (k6 + snapshots + relatório).
+if [[ "$LOAD_ONLY" == true ]]; then
+  if [[ "$DEPLOY_ONLY" == true || "$PROMOTE_ONLY" == true || "$HPA_ONLY" == true || "$PROMOTE" == true ]]; then
+    die "--load-only é mutuamente exclusivo com --deploy-only/--promote-only/--hpa-only/--promote"
+  fi
+  if [[ "$NO_DEPLOY" == true ]]; then
+    die "--load-only não combina com --no-deploy"
+  fi
+  NO_PUBLISH=true
+  export NO_PUBLISH
+  [[ "$LOAD_TEST_RATE" =~ ^[0-9]+$ ]] || die "--load-rate deve ser inteiro >= 1 (recebido: $LOAD_TEST_RATE)"
+  ((10#$LOAD_TEST_RATE >= 1)) || die "--load-rate deve ser inteiro >= 1 (recebido: $LOAD_TEST_RATE)"
+  [[ "$LOAD_TEST_DURATION" =~ ^[0-9]+(ms|s|m)$ ]] || die "--load-duration deve ser duração k6 (ex.: 60s; recebido: $LOAD_TEST_DURATION)"
+fi
 # Normaliza DEPLOY_APP para "true"/"false" (is_true vem do lib.sh).
 if is_true "$DEPLOY_APP"; then
   DEPLOY_APP=true
@@ -144,7 +178,7 @@ export PROMOTE DEPLOY_APP
 # Sem default de monorepo: cada repo é clonado separadamente, então os
 # caminhos dos charts vêm do workflow (--chart/--router-chart ou
 # HELM_CHART/ROUTER_CHART). Falhar cedo evita build/teste à toa.
-if [[ -z "$HELM_CHART" && "$NO_DEPLOY" == false && "$DEPLOY_APP" == true && "$HPA_ONLY" == false ]]; then
+if [[ -z "$HELM_CHART" && "$NO_DEPLOY" == false && "$DEPLOY_APP" == true && "$HPA_ONLY" == false && "$LOAD_ONLY" == false ]]; then
   die "defina o chart da aplicação com --chart PATH ou HELM_CHART=PATH (deploy)"
 fi
 if [[ -z "$ROUTER_CHART" && "$PROMOTE" == true ]]; then
@@ -178,6 +212,8 @@ summary() {
     mode="promote-only"
   elif [[ "$HPA_ONLY" == true ]]; then
     mode="hpa-only"
+  elif [[ "$LOAD_ONLY" == true ]]; then
+    mode="load-only"
   fi
   if [[ "$mode" != "completo" ]]; then
     tests_state="ignorado (modo $mode)"
@@ -195,6 +231,8 @@ summary() {
     deploy_state="promote do router (app não reimplantada)"
   elif [[ "$mode" == "hpa-only" ]]; then
     deploy_state="ajuste de HPA (sem redeploy)"
+  elif [[ "$mode" == "load-only" ]]; then
+    deploy_state="teste de carga k6 (sem deploy nem alteração de HPA)"
   fi
   local commit_ref="${GITHUB_SHA:-}"
   if [[ -z "$commit_ref" ]]; then
@@ -252,7 +290,9 @@ run_step() {
   "$@"
 }
 
-if [[ "$HPA_ONLY" == true ]]; then
+if [[ "$LOAD_ONLY" == true ]]; then
+  run_step "teste de carga k6 + snapshots do cluster" "$SCRIPT_DIR/07-load-test.sh"
+elif [[ "$HPA_ONLY" == true ]]; then
   run_step "ajuste de HPA no k3s (sem redeploy)" "$SCRIPT_DIR/06-hpa.sh"
 elif [[ "$DEPLOY_ONLY" == true || "$PROMOTE_ONLY" == true ]]; then
   # Modes used by the manual deploy/promote workflows: the image was already

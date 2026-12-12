@@ -1,0 +1,167 @@
+name: Load test and scale report (reusable)
+
+# Reusable workflow (workflow_call) mantido neste repo (spring-pipeline-lab).
+# O repo da app só tem um caller fino com o dispatch manual (track/duração/taxa).
+# Roda k6 contra a app implantada (via tailnet/socat) coletando snapshots do
+# cluster por SSH e gera reports/scale-report.md. Não implanta nada nem
+# altera o HPA: só observa a escala que a spec atual do HPA produzir.
+# Obs.: permissions/concurrency ficam no caller (o reusable herda do caller).
+on:
+  workflow_call:
+    inputs:
+      track:
+        description: Trilha alvo (release observada nos snapshots)
+        required: false
+        type: string
+        default: green
+      base_url:
+        description: URL base da app pela tailnet (forwarder socat)
+        required: false
+        type: string
+        default: http://galaxy-a50:30081
+      duration_seconds:
+        description: Duração do sustain do k6, em segundos
+        required: false
+        type: number
+        default: 60
+      rate:
+        description: Taxa alvo do k6, em req/s (sustain)
+        required: false
+        type: number
+        default: 30
+      app_namespace:
+        required: false
+        type: string
+        default: apps
+      app_name:
+        required: false
+        type: string
+        default: spring-app
+      pipeline_repo:
+        required: false
+        type: string
+        default: AugustoSavi/spring-pipeline-lab
+      pipeline_ref:
+        required: false
+        type: string
+        default: main
+      pipeline_subpath:
+        required: false
+        type: string
+        default: ""
+    secrets:
+      REPO_TOKEN:
+        required: false
+      TS_OAUTH_CLIENT_ID:
+        required: false
+      TS_OAUTH_SECRET:
+        required: false
+      PHONE_HOST:
+        required: false
+      PHONE_SSH_PORT:
+        required: false
+      PHONE_SSH_USER:
+        required: false
+      PHONE_SSH_PRIVATE_KEY:
+        required: false
+      PHONE_SSH_KNOWN_HOSTS:
+        required: false
+
+jobs:
+  load:
+    name: Load/scale ${{ inputs.track }} (${{ inputs.rate }} req/s, ${{ inputs.duration_seconds }}s)
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Check out application
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Check out reusable pipeline
+        uses: actions/checkout@v4
+        with:
+          repository: ${{ inputs.pipeline_repo }}
+          ref: ${{ inputs.pipeline_ref }}
+          path: .pipeline
+          token: ${{ secrets.REPO_TOKEN || github.token }}
+          persist-credentials: false
+
+      - name: Connect to Tailscale
+        uses: tailscale/github-action@v4
+        with:
+          oauth-client-id: ${{ secrets.TS_OAUTH_CLIENT_ID }}
+          oauth-secret: ${{ secrets.TS_OAUTH_SECRET }}
+          tags: tag:ci
+
+      - name: Configure SSH access to Galaxy
+        env:
+          PHONE_HOST: ${{ secrets.PHONE_HOST }}
+          PHONE_SSH_PORT: ${{ secrets.PHONE_SSH_PORT }}
+          PHONE_SSH_USER: ${{ secrets.PHONE_SSH_USER }}
+          PHONE_SSH_PRIVATE_KEY: ${{ secrets.PHONE_SSH_PRIVATE_KEY }}
+          PHONE_SSH_KNOWN_HOSTS: ${{ secrets.PHONE_SSH_KNOWN_HOSTS }}
+        run: |
+          install -d -m 700 "$HOME/.ssh"
+          printf '%s\n' "$PHONE_SSH_PRIVATE_KEY" > "$HOME/.ssh/galaxy_a50"
+          chmod 600 "$HOME/.ssh/galaxy_a50"
+          printf '%s\n' "$PHONE_SSH_KNOWN_HOSTS" > "$HOME/.ssh/known_hosts"
+          cat >> "$HOME/.ssh/config" <<EOF
+          Host galaxy-a50
+            HostName $PHONE_HOST
+            User $PHONE_SSH_USER
+            Port $PHONE_SSH_PORT
+            IdentityFile $HOME/.ssh/galaxy_a50
+            IdentitiesOnly yes
+            StrictHostKeyChecking yes
+          EOF
+
+      - name: Install k6
+        uses: grafana/setup-k6-action@v1
+
+      - name: Run k6 load test and collect cluster snapshots
+        env:
+          APP_DIR: ${{ github.workspace }}
+          REPORTS_DIR: ${{ github.workspace }}/reports
+          PIPELINE_SUBPATH: ${{ inputs.pipeline_subpath }}
+          NAMESPACE: ${{ inputs.app_namespace }}
+          APP_NAME: ${{ inputs.app_name }}
+          LOAD_TRACK: ${{ inputs.track }}
+          LOAD_URL: ${{ inputs.base_url }}
+          LOAD_DURATION: ${{ inputs.duration_seconds }}s
+          LOAD_RATE: ${{ inputs.rate }}
+        run: |
+          pipeline_script=".pipeline/${PIPELINE_SUBPATH:+$PIPELINE_SUBPATH/}scripts/pipeline.sh"
+          bash "$pipeline_script" --load-only \
+            --track "$LOAD_TRACK" \
+            --load-url "$LOAD_URL" \
+            --load-duration "$LOAD_DURATION" \
+            --load-rate "$LOAD_RATE"
+
+      - name: Write job summary
+        if: always()
+        env:
+          JOB_STATUS: ${{ job.status }}
+          EVENT_NAME: ${{ github.event_name }}
+          REF_NAME: ${{ github.ref_name }}
+          ACTOR: ${{ github.actor }}
+          COMMIT_SHA: ${{ github.sha }}
+          COMMIT_MESSAGE: ''
+          PIPELINE_REF: ${{ inputs.pipeline_ref }}
+          REPORTS_DIR: ${{ github.workspace }}/reports
+          REPORT_ARTIFACT: load-reports-${{ github.run_attempt }}
+          TRACK: ${{ inputs.track }}
+          NAMESPACE: ${{ inputs.app_namespace }}
+          LOAD_TEST_URL: ${{ inputs.base_url }}
+          LOAD_TEST_RATE: ${{ inputs.rate }}
+          LOAD_TEST_DURATION: ${{ inputs.duration_seconds }}s
+        run: bash .pipeline/scripts/gh-summary.sh load
+
+      - name: Upload reports
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: load-reports-${{ github.run_attempt }}
+          path: reports/
+          if-no-files-found: ignore
+          retention-days: 30

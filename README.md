@@ -17,6 +17,8 @@ charts são indicados por variáveis/inputs.
 │   ├── 04-publish.sh    # docker push para o Zot
 │   ├── 05-deploy.sh     # Helm via túnel SSH até o k3s (app e/ou router)
 │   ├── 06-hpa.sh        # ajuste do HPA sem redeploy (helm --reuse-values)
+│   ├── 07-load-test.sh  # k6 + snapshots do cluster -> reports/scale-report.md
+│   ├── load/            # k6-ping.js (cenário) + scale-report.py (relatório)
 │   ├── gh-summary.sh    # monta o summary do job no GitHub Actions (status, versão, Trivy)
 │   ├── maven-settings.xml # mirror do Maven Central (evita HTTP 429)
 │   └── pipeline.sh      # orquestra todas as etapas (+ modos deploy/promote)
@@ -26,11 +28,13 @@ charts são indicados por variáveis/inputs.
 │       ├── build.yml    #   chama o reusable build deste repo
 │       ├── deploy.yml   #   chama o reusable deploy deste repo
 │       ├── hpa.yml      #   chama o reusable hpa deste repo
+│       ├── load-test.yml #  chama o reusable de carga/escala deste repo
 │       └── promote.yml  #   chama o reusable promote deste repo
 ├── .github/workflows/   # reusable workflows (workflow_call) de verdade:
 │   ├── build.yml        #   test -> build -> scan -> publish (jobs com needs)
 │   ├── deploy.yml       #   deploy manual de imagem já publicada
 │   ├── hpa.yml          #   ajuste manual do HPA (min/max pods), sem redeploy
+│   ├── load-test.yml    #   k6 + snapshots -> relatório de escala (artefato)
 │   └── promote.yml      #   promote manual no router, sem reimplantar
 └── README.md
 ```
@@ -51,7 +55,7 @@ os principais CRITICAL/HIGH, secrets nos fontes (sem valores) e o tamanho
 do SBOM. O `reports/summary.md` local (`pipeline.sh`) traz os mesmos dados
 resumidos (status, versão, commit, branch, contagens do Trivy).
 
-No GitHub Actions o fluxo é dividido em quatro **reusable workflows**
+No GitHub Actions o fluxo é dividido em cinco **reusable workflows**
 (`workflow_call`) mantidos neste repo (`.github/workflows/`): `build.yml`
 roda as etapas acima em jobs encadeados
 (`test → build → scan → publish`, cada um com `needs` no anterior) e publica
@@ -59,7 +63,9 @@ a imagem; `deploy.yml` implanta a imagem já publicada com
 `pipeline.sh --deploy-only`; `promote.yml` aponta o router com
 `pipeline.sh --promote-only`, sem reimplantar a app; `hpa.yml` ajusta só o
 HPA da release implantada (`pipeline.sh --hpa-only`, `helm upgrade
---reuse-values`). O repo da aplicação só
+--reuse-values`); `load-test.yml` roda k6 contra a app implantada coletando
+snapshots do cluster por SSH (relatório de escala como artefato, sem
+deploy nem alteração de HPA). O repo da aplicação só
 precisa de callers finos (templates em `examples/workflows/`) que definem os
 gatilhos — push/PR/manual — e chamam os reusables com `uses:` +
 `secrets: inherit`, passando repos/refs/namespace como inputs. Nos templates
@@ -119,6 +125,10 @@ mesmos usados pelos workflows manuais de deploy/promote:
 # só ajuste do HPA (mínimo de pods; max/target opcionais, 0 = manter)
 ./scripts/pipeline.sh --hpa-only --track green --min-replicas 2 \
   --chart ../spring-charts-lab/spring-app
+
+# só teste de carga/escala k6 (sem deploy; gera reports/scale-report.md)
+./scripts/pipeline.sh --load-only --track green \
+  --load-duration 60s --load-rate 30
 ```
 
 ## Variáveis
@@ -138,6 +148,10 @@ mesmos usados pelos workflows manuais de deploy/promote:
 | `HPA_MIN_REPLICAS` | — (obrigatório no `--hpa-only`) | `minReplicas` desejado (>= 1). |
 | `HPA_MAX_REPLICAS` | — | `maxReplicas` desejado; vazio/0 mantém (ou vira o mínimo se menor). |
 | `HPA_TARGET_CPU` | — | CPU alvo do HPA (%); vazio/0 mantém o atual. |
+| `LOAD_TEST_URL` | `http://galaxy-a50:30081` | URL base do k6 (tailnet/forwarder). |
+| `LOAD_TEST_DURATION` | `60s` | sustain do k6 (sintaxe de duração do k6). |
+| `LOAD_TEST_RATE` | `30` | req/s alvo no sustain (arrival rate). |
+| `LOAD_SNAPSHOT_INTERVAL` | `5` | segundos entre snapshots do cluster no `--load-only`. |
 | `TRIVY_IMAGE` | `aquasec/trivy:0.77.0` | versão fixa do scanner. |
 | `TRIVY_SEVERITY` | `HIGH,CRITICAL` | severidades bloqueantes. |
 | `TRIVY_IGNORE_UNFIXED` | `false` | não ignorar vulnerabilidades sem correção. |
@@ -155,6 +169,19 @@ mesmos usados pelos workflows manuais de deploy/promote:
 | `RELEASE` | `${APP_NAME}[-track]` | release Helm. |
 | `HELM_ATOMIC` | `true` | rollback automático em falha. |
 | `HELM_TESTS` | `true` | executa `helm test` após o deploy. |
+
+## Evidência de carga e escala
+
+Experimento local executado contra o k3s do Galaxy A50 (trilha ativa
+`green`, HPA 1→2 @70% CPU), 2026-12-12: `pipeline.sh --load-only --track
+green --load-duration 60s --load-rate 30`. Resultado: 2.054 requisições,
+0 falhas, p95 de 141 ms e p99 de 220 ms; o HPA escalou de 1 para 2
+réplicas (primeiro scale-out observado em ~50s nos snapshots) e as
+amostras de `/whoami` pós-teste distribuíram 7/5 entre os dois pods.
+Relatório completo versionado em
+[`examples/scale-report-2026-12-12.md`](examples/scale-report-2026-12-12.md);
+pela CI, o workflow manual `load-test.yml` do repo da app reproduz o
+experimento e publica os relatórios brutos como artefato da run.
 
 ## Registry e k3s
 
@@ -186,6 +213,10 @@ Helm/kubectl é necessário no celular.
 --min-replicas N     mínimo de pods do HPA (obrigatório no --hpa-only)
 --max-replicas N     máximo de pods (0 = manter)
 --target-cpu N       CPU alvo do HPA em % (0 = manter)
+--load-only          só k6 + snapshots + relatório de escala
+--load-url URL       URL base do k6 (default LOAD_TEST_URL)
+--load-duration DUR  sustain do k6 (default LOAD_TEST_DURATION)
+--load-rate N        req/s alvo no sustain (default LOAD_TEST_RATE)
 --tag TAG            tag imutável
 --track blue|green   trilha blue/green
 --promote            aponta o spring-router para a trilha

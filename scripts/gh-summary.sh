@@ -51,6 +51,7 @@ run_summary() {
     deploy) title="Deploy no k3s" ;;
     promote) title="Promote no router" ;;
     hpa) title="Ajuste de HPA" ;;
+    load) title="Teste de carga e escala (k6)" ;;
     *) [[ -n "$MODE" ]] && title="$MODE" ;;
   esac
 
@@ -255,6 +256,42 @@ PY
         printf '**Antes/depois:**\n\n```text\n'
         cat "$REPORTS_DIR/hpa-change.txt" 2>/dev/null || true
         printf '```\n\n'
+      fi
+      ;;
+    load)
+      printf '### Teste de carga (k6)\n\n'
+      printf '| Campo | Valor |\n| --- | --- |\n'
+      [[ -n "${TRACK:-}" ]] && printf '| Trilha | `%s` |\n' "$TRACK"
+      [[ -n "${NAMESPACE:-}" ]] && printf '| Namespace | `%s` |\n' "$NAMESPACE"
+      [[ -n "${LOAD_TEST_URL:-}" ]] && printf '| URL alvo | `%s` |\n' "$(one_line "$LOAD_TEST_URL")"
+      [[ -n "${LOAD_TEST_RATE:-}" ]] && printf '| Taxa alvo | `%s` req/s |\n' "$LOAD_TEST_RATE"
+      [[ -n "${LOAD_TEST_DURATION:-}" ]] && printf '| Duração do sustain | `%s` |\n' "$LOAD_TEST_DURATION"
+      printf '| Deploy/HPA alterados | não (só leitura + carga) |\n'
+      printf '\n'
+      if [[ -f "$REPORTS_DIR/scale-report.json" ]] && command -v python3 >/dev/null 2>&1; then
+        python3 - "$REPORTS_DIR/scale-report.json" <<'PY' || printf -- '- (falha ao resumir `scale-report.json`; veja o artefato)\n'
+import json, sys
+with open(sys.argv[1]) as fh:
+    d = json.load(fh)
+lat = d.get("latency_ms") or {}
+hpa = d.get("hpa") or {}
+def ms(v):
+    return "n/d" if v is None else f"{v:.1f} ms"
+print("| Métrica | Valor |")
+print("| --- | --- |")
+print(f"| Requisições | {d.get('requests', 'n/d')} (falhas: {d.get('failed', 'n/d')}) |")
+print(f"| Latência p95 | {ms(lat.get('p95'))} |")
+print(f"| Latência p99 | {ms(lat.get('p99'))} |")
+print(f"| Réplicas observadas | {hpa.get('initial_replicas', 'n/d')} → {hpa.get('max_replicas_observed', 'n/d')} (máx. do HPA: {hpa.get('max_replicas_spec', 'n/d')}) |")
+print(f"| Tempo até scale-out | {hpa.get('time_to_first_scale_out_s') or 'não observado'} |")
+print(f"| Escala horizontal observada | {'sim' if d.get('scaled') else 'não'} |")
+print()
+PY
+      elif [[ -f "$REPORTS_DIR/scale-report.md" ]]; then
+        cat "$REPORTS_DIR/scale-report.md" 2>/dev/null || true
+        printf '\n'
+      else
+        printf -- '- Relatório `scale-report.md` não encontrado em `%s`.\n\n' "$REPORTS_DIR"
       fi
       ;;
   esac
