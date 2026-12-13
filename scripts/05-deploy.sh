@@ -6,9 +6,16 @@ source "$(dirname "$0")/lib.sh"
 
 # DEPLOY_APP=false (pipeline.sh --promote-only) pula a release da app e
 # só executa o bloco de promote do router mais abaixo.
+HELM_VER_ARGS=()
 if is_true "$DEPLOY_APP"; then
-  [[ -n "$HELM_CHART" ]] || die "defina HELM_CHART com o caminho do chart"
-  [[ -d "$HELM_CHART" ]] || die "HELM_CHART não é um diretório: $HELM_CHART"
+  [[ -n "$HELM_CHART" ]] || die "defina HELM_CHART com o caminho do chart ou ref oci://"
+  if [[ "$HELM_CHART" == oci://* ]]; then
+    [[ -n "$HELM_CHART_VERSION" ]] || die "HELM_CHART oci:// exige HELM_CHART_VERSION"
+    HELM_VER_ARGS=(--version "$HELM_CHART_VERSION")
+    is_true "$OCI_PLAIN_HTTP" && HELM_VER_ARGS+=(--plain-http)
+  else
+    [[ -d "$HELM_CHART" ]] || die "HELM_CHART não é um diretório: $HELM_CHART"
+  fi
 fi
 require_cmd helm
 require_cmd ssh
@@ -81,7 +88,7 @@ HELM_KUBE=(--namespace "$NAMESPACE" --kubeconfig "$TMP_DIR/kubeconfig")
 
 if is_true "$DEPLOY_APP"; then
   HELM_ARGS=(
-    upgrade --install "$RELEASE" "$HELM_CHART"
+    upgrade --install "$RELEASE" "$HELM_CHART" "${HELM_VER_ARGS[@]}"
     "${HELM_KUBE[@]}"
     --create-namespace
     --set-string "image.repository=$IMAGE_REPO"
@@ -115,12 +122,19 @@ fi
 
 if is_true "$PROMOTE"; then
   [[ -n "$ROUTER_CHART" ]] || die "PROMOTE=true exige ROUTER_CHART"
-  [[ -d "$ROUTER_CHART" ]] || die "ROUTER_CHART não é um diretório: $ROUTER_CHART"
+  ROUTER_VER_ARGS=()
+  if [[ "$ROUTER_CHART" == oci://* ]]; then
+    [[ -n "$ROUTER_CHART_VERSION" ]] || die "ROUTER_CHART oci:// exige ROUTER_CHART_VERSION"
+    ROUTER_VER_ARGS=(--version "$ROUTER_CHART_VERSION")
+    is_true "$OCI_PLAIN_HTTP" && ROUTER_VER_ARGS+=(--plain-http)
+  else
+    [[ -d "$ROUTER_CHART" ]] || die "ROUTER_CHART não é um diretório: $ROUTER_CHART"
+  fi
   [[ -n "$TRACK" ]] || die "PROMOTE=true exige TRACK=blue|green"
 
   log "promovendo o tráfego para $TRACK via $ROUTER_RELEASE"
   ROUTER_ARGS=(
-    upgrade --install "$ROUTER_RELEASE" "$ROUTER_CHART"
+    upgrade --install "$ROUTER_RELEASE" "$ROUTER_CHART" "${ROUTER_VER_ARGS[@]}"
     "${HELM_KUBE[@]}"
     --create-namespace
     --set-string "appName=$APP_NAME"

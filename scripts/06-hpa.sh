@@ -12,8 +12,15 @@
 set -euo pipefail
 source "$(dirname "$0")/lib.sh"
 
-[[ -n "$HELM_CHART" ]] || die "defina HELM_CHART com o caminho do chart"
-[[ -d "$HELM_CHART" ]] || die "HELM_CHART não é um diretório: $HELM_CHART"
+[[ -n "$HELM_CHART" ]] || die "defina HELM_CHART com o caminho do chart ou ref oci://"
+HELM_VER_ARGS=()
+if [[ "$HELM_CHART" == oci://* ]]; then
+  [[ -n "$HELM_CHART_VERSION" ]] || die "HELM_CHART oci:// exige HELM_CHART_VERSION"
+  HELM_VER_ARGS=(--version "$HELM_CHART_VERSION")
+  is_true "$OCI_PLAIN_HTTP" && HELM_VER_ARGS+=(--plain-http)
+else
+  [[ -d "$HELM_CHART" ]] || die "HELM_CHART não é um diretório: $HELM_CHART"
+fi
 require_cmd helm
 require_cmd ssh
 require_cmd curl
@@ -176,7 +183,7 @@ REPORT_FILE="$REPORTS_DIR/hpa-change.txt"
 } >"$REPORT_FILE"
 
 HELM_ARGS=(
-  upgrade "$RELEASE" "$HELM_CHART"
+  upgrade "$RELEASE" "$HELM_CHART" "${HELM_VER_ARGS[@]}"
   "${HELM_KUBE[@]}"
   --reuse-values
   --set autoscaling.enabled=true

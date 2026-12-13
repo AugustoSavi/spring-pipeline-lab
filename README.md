@@ -18,6 +18,7 @@ charts são indicados por variáveis/inputs.
 │   ├── 05-deploy.sh     # Helm via túnel SSH até o k3s (app e/ou router)
 │   ├── 06-hpa.sh        # ajuste do HPA sem redeploy (helm --reuse-values)
 │   ├── 07-load-test.sh  # k6 + snapshots do cluster -> reports/scale-report.md
+│   ├── 08-publish-charts.sh # helm package+push dos charts (OCI) p/ o Zot
 │   ├── load/            # k6-ping.js (cenário) + scale-report.py (relatório)
 │   ├── gh-summary.sh    # monta o summary do job no GitHub Actions (status, versão, Trivy)
 │   ├── maven-settings.xml # mirror do Maven Central (evita HTTP 429)
