@@ -107,7 +107,7 @@ jobs:
           persist-credentials: false
 
       - name: Cache Maven repository
-        uses: actions/cache@v4
+        uses: actions/cache@v6
         with:
           path: ~/.m2/repository
           key: ${{ runner.os }}-m2-${{ hashFiles('pom.xml', 'maven-settings.xml') }}
