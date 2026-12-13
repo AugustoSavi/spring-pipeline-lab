@@ -99,6 +99,13 @@ HPA_MAX_REPLICAS="${HPA_MAX_REPLICAS:-}"
 HPA_TARGET_CPU="${HPA_TARGET_CPU:-}"
 # Teste de carga k6 (07-load-test.sh / pipeline.sh --load-only). Não
 # implanta nem altera o HPA: só gera evidência (k6 + snapshots + relatório).
+# O cenário k6 NÃO mora neste repo: LOAD_TEST_SCRIPT (obrigatório no modo
+# load-only) aponta para o script de um repo externo de cenários (ex.:
+# k6-app-ping-lab, k6-payment-api-lab), via --load-script ou env.
+# LOAD_TEST_EXTRA_ENV: linhas KEY=VALUE repassadas como k6 --env extras.
+LOAD_TEST_SCRIPT="${LOAD_TEST_SCRIPT:-}"
+LOAD_TEST_EXTRA_ENV="${LOAD_TEST_EXTRA_ENV:-}"
+LOAD_TEST_WHOAMI_PATH="${LOAD_TEST_WHOAMI_PATH:-/whoami}"
 LOAD_TEST_URL="${LOAD_TEST_URL:-http://galaxy-a50:30081}"
 LOAD_TEST_DURATION="${LOAD_TEST_DURATION:-60s}"
 LOAD_TEST_RATE="${LOAD_TEST_RATE:-30}"
@@ -119,3 +126,4 @@ export ROUTER_CHART ROUTER_RELEASE APP_NAME ROUTER_SERVICE_TYPE ROUTER_NODEPORT
 export HPA_MIN_REPLICAS HPA_MAX_REPLICAS HPA_TARGET_CPU
 export LOAD_TEST_URL LOAD_TEST_DURATION LOAD_TEST_RATE
 export LOAD_TEST_PREALLOCATED_VUS LOAD_TEST_MAX_VUS LOAD_SNAPSHOT_INTERVAL
+export LOAD_TEST_SCRIPT LOAD_TEST_EXTRA_ENV LOAD_TEST_WHOAMI_PATH

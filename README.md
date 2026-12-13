@@ -19,7 +19,7 @@ charts são indicados por variáveis/inputs.
 │   ├── 06-hpa.sh        # ajuste do HPA sem redeploy (helm --reuse-values)
 │   ├── 07-load-test.sh  # k6 + snapshots do cluster -> reports/scale-report.md
 │   ├── 08-publish-charts.sh # helm package+push dos charts (OCI) p/ o Zot
-│   ├── load/            # k6-ping.js (cenário) + scale-report.py (relatório)
+│   ├── load/            # scale-report.py (relatório; cenários k6 moram em repos próprios)
 │   ├── gh-summary.sh    # monta o summary do job no GitHub Actions (status, versão, Trivy)
 │   ├── maven-settings.xml # mirror do Maven Central (evita HTTP 429)
 │   └── pipeline.sh      # orquestra todas as etapas (+ modos deploy/promote)
@@ -149,6 +149,8 @@ mesmos usados pelos workflows manuais de deploy/promote:
 | `HPA_MIN_REPLICAS` | — (obrigatório no `--hpa-only`) | `minReplicas` desejado (>= 1). |
 | `HPA_MAX_REPLICAS` | — | `maxReplicas` desejado; vazio/0 mantém (ou vira o mínimo se menor). |
 | `HPA_TARGET_CPU` | — | CPU alvo do HPA (%); vazio/0 mantém o atual. |
+| `LOAD_TEST_SCRIPT` | — (obrigatório no `--load-only`) | cenário k6 externo (repo próprio, ex.: `../k6-payment-api-lab/scenarios/payment-load.js`). |
+| `LOAD_TEST_EXTRA_ENV` | — | envs extras do cenário, `K=V` por linha (--load-env). |
 | `LOAD_TEST_URL` | `http://galaxy-a50:30081` | URL base do k6 (tailnet/forwarder). |
 | `LOAD_TEST_DURATION` | `60s` | sustain do k6 (sintaxe de duração do k6). |
 | `LOAD_TEST_RATE` | `30` | req/s alvo no sustain (arrival rate). |
@@ -215,6 +217,8 @@ Helm/kubectl é necessário no celular.
 --max-replicas N     máximo de pods (0 = manter)
 --target-cpu N       CPU alvo do HPA em % (0 = manter)
 --load-only          só k6 + snapshots + relatório de escala
+--load-script PATH   cenário k6 externo (obrigatório no --load-only)
+--load-env K=V       env extra p/ o cenário k6 (repetível)
 --load-url URL       URL base do k6 (default LOAD_TEST_URL)
 --load-duration DUR  sustain do k6 (default LOAD_TEST_DURATION)
 --load-rate N        req/s alvo no sustain (default LOAD_TEST_RATE)

@@ -1,28 +1,31 @@
 name: Load test and scale report
 
 # Caller fino do reusable workflow de carga/escala do repo spring-pipeline-lab.
-# Manual: roda k6 contra a app implantada e publica o relatório de escala
+# Manual: roda o cenário k6 do repo de cenários da app (k6_repo/k6_script
+# abaixo) contra a app implantada e publica o relatório de escala
 # (latência p95/p99, réplicas observadas, tempo até scale-out) como artefato.
 # Não implanta nada nem altera o HPA. Defaults podem ser sobrescritos por
-# vars do GitHub (Settings → Variables).
+# vars do GitHub (Settings → Variables): K6_REPO, K6_REF, K6_SUBPATH,
+# K6_SCRIPT, LOAD_TEST_URL, APP_NAMESPACE, APP_NAME / LOAD_TEST_RELEASE.
 on:
   workflow_dispatch:
     inputs:
       track:
-        description: Trilha observada nos snapshots (release do HPA)
-        required: true
+        description: Trilha observada nos snapshots (release do HPA; vazio p/ app standalone)
+        required: false
         default: green
         type: choice
         options:
           - green
           - blue
+          - ""
       duration_seconds:
         description: Duração do sustain do k6, em segundos
         required: false
         default: 60
         type: number
       rate:
-        description: Taxa alvo do k6, em req/s (sustain)
+        description: Taxa alvo do cenário k6 no sustain (req/s ou jornadas/s)
         required: false
         default: 30
         type: number
@@ -38,7 +41,7 @@ concurrency:
 
 jobs:
   load:
-    name: Load/scale ${{ inputs.track }} (${{ inputs.rate }} req/s, ${{ inputs.duration_seconds }}s)
+    name: Load/scale ${{ inputs.track }} (${{ inputs.rate }}/s, ${{ inputs.duration_seconds }}s)
     uses: AugustoSavi/spring-pipeline-lab/.github/workflows/load-test.yml@main
     with:
       track: ${{ inputs.track }}
@@ -47,9 +50,15 @@ jobs:
       rate: ${{ inputs.rate }}
       app_namespace: ${{ vars.APP_NAMESPACE || 'apps' }}
       app_name: ${{ vars.APP_NAME || 'spring-app' }}
+      release: ${{ vars.LOAD_TEST_RELEASE }}
       # Repo do pipeline é sempre este lab (hardcode); a ref segue a branch
       # selecionada no dispatch (vars.PIPELINE_REF, se criada, sobrescreve).
       pipeline_repo: AugustoSavi/spring-pipeline-lab
       pipeline_ref: ${{ vars.PIPELINE_REF || github.ref_name }}
       pipeline_subpath: ${{ vars.PIPELINE_SUBPATH }}
+      # Cenário k6: repo próprio da app (ex.: AugustoSavi/k6-payment-api-lab).
+      k6_repo: ${{ vars.K6_REPO || 'AugustoSavi/k6-app-ping-lab' }}
+      k6_ref: ${{ vars.K6_REF || 'main' }}
+      k6_subpath: ${{ vars.K6_SUBPATH }}
+      k6_script: ${{ vars.K6_SCRIPT || 'scenarios/ping-load.js' }}
     secrets: inherit

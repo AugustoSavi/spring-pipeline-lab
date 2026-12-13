@@ -262,6 +262,8 @@ PY
       printf '### Teste de carga (k6)\n\n'
       printf '| Campo | Valor |\n| --- | --- |\n'
       [[ -n "${TRACK:-}" ]] && printf '| Trilha | `%s` |\n' "$TRACK"
+      [[ -n "${K6_REPO:-}" ]] && printf '| Repo do cenário k6 | `%s` |\n' "$(one_line "$K6_REPO")"
+      [[ -n "${K6_SCRIPT:-}" ]] && printf '| Cenário k6 | `%s` |\n' "$(one_line "$K6_SCRIPT")"
       [[ -n "${NAMESPACE:-}" ]] && printf '| Namespace | `%s` |\n' "$NAMESPACE"
       [[ -n "${LOAD_TEST_URL:-}" ]] && printf '| URL alvo | `%s` |\n' "$(one_line "$LOAD_TEST_URL")"
       [[ -n "${LOAD_TEST_RATE:-}" ]] && printf '| Taxa alvo | `%s` req/s |\n' "$LOAD_TEST_RATE"

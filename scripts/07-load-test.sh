@@ -1,7 +1,9 @@
 #!/usr/bin/env bash
-# Load/scale evidence run: k6 (scripts/load/k6-ping.js) against the deployed
-# app via the tailnet forwarder, while polling the cluster over SSH
-# (HPA/pods/deploy JSON + `top pods`) every LOAD_SNAPSHOT_INTERVAL seconds.
+# Load/scale evidence run: runs an EXTERNAL k6 scenario (LOAD_TEST_SCRIPT,
+# owned by a scenarios repo such as k6-app-ping-lab/k6-payment-api-lab —
+# this pipeline stays scenario-agnostic) against the deployed app, while
+# polling the cluster over SSH (HPA/pods/deploy JSON + `top pods`) every
+# LOAD_SNAPSHOT_INTERVAL seconds.
 # Produces reports/k6-*.json, reports/load-snapshots/*, whoami samples and
 # reports/scale-report.{md,json}. It does not deploy or change the HPA:
 # scaling observed here is whatever the current HPA spec does under load.
@@ -24,7 +26,8 @@ LOAD_SNAPSHOT_INTERVAL="${LOAD_SNAPSHOT_INTERVAL:-5}"
 [[ "$LOAD_TEST_DURATION" =~ ^[0-9]+(ms|s|m)$ ]] || die "LOAD_TEST_DURATION deve ser duração k6 (ex.: 60s, 2m; recebido: $LOAD_TEST_DURATION)"
 [[ "$LOAD_SNAPSHOT_INTERVAL" =~ ^[0-9]+$ ]] || die "LOAD_SNAPSHOT_INTERVAL deve ser inteiro >= 1 (recebido: $LOAD_SNAPSHOT_INTERVAL)"
 
-K6_SCRIPT="$PIPELINE_DIR/scripts/load/k6-ping.js"
+K6_SCRIPT="${LOAD_TEST_SCRIPT:-}"
+[[ -n "$K6_SCRIPT" ]] || die "LOAD_TEST_SCRIPT vazio: informe o cenário k6 externo (--load-script PATH ou env LOAD_TEST_SCRIPT)"
 REPORT_SCRIPT="$PIPELINE_DIR/scripts/load/scale-report.py"
 [[ -f "$K6_SCRIPT" ]] || die "script k6 não encontrado: $K6_SCRIPT"
 [[ -f "$REPORT_SCRIPT" ]] || die "gerador de relatório não encontrado: $REPORT_SCRIPT"
@@ -94,14 +97,23 @@ if [[ "$SNAPSHOTS_OK" == true ]]; then
 fi
 
 base_url_no_slash="${LOAD_TEST_URL%/}"
-log "k6: $base_url_no_slash/ping rate=${LOAD_TEST_RATE}/s sustain=${LOAD_TEST_DURATION} (k6 $(k6 version 2>/dev/null | head -n 1))"
+log "k6: $(basename "$K6_SCRIPT") -> $base_url_no_slash rate=${LOAD_TEST_RATE}/s sustain=${LOAD_TEST_DURATION} (k6 $(k6 version 2>/dev/null | head -n 1))"
+K6_ENV_ARGS=(
+  --env "BASE_URL=$base_url_no_slash"
+  --env "RATE=$LOAD_TEST_RATE"
+  --env "DURATION=$LOAD_TEST_DURATION"
+  --env "PREALLOCATED_VUS=$LOAD_TEST_PREALLOCATED_VUS"
+  --env "MAX_VUS=$LOAD_TEST_MAX_VUS"
+)
+# Cenários externos podem pedir envs próprias (uma por linha, KEY=VALUE).
+if [[ -n "${LOAD_TEST_EXTRA_ENV:-}" ]]; then
+  while IFS= read -r extra_line; do
+    [[ -n "$extra_line" ]] && K6_ENV_ARGS+=(--env "$extra_line")
+  done <<< "$LOAD_TEST_EXTRA_ENV"
+fi
 set +e
 k6 run \
-  --env "BASE_URL=$base_url_no_slash" \
-  --env "RATE=$LOAD_TEST_RATE" \
-  --env "DURATION=$LOAD_TEST_DURATION" \
-  --env "PREALLOCATED_VUS=$LOAD_TEST_PREALLOCATED_VUS" \
-  --env "MAX_VUS=$LOAD_TEST_MAX_VUS" \
+  "${K6_ENV_ARGS[@]}" \
   --summary-export "$REPORTS_DIR/k6-summary.json" \
   --out "json=$REPORTS_DIR/k6-results.json" \
   "$K6_SCRIPT"
@@ -114,13 +126,16 @@ if [[ "$SNAPSHOTS_OK" == true ]]; then
   snapshot_once || warn "snapshot final indisponível"
 fi
 
-# Sequential /whoami samples right after the load: while the HPA still holds
-# any scale-out, this shows the pod distribution behind the router.
+# Sequential whoami samples right after the load (LOAD_TEST_WHOAMI_PATH,
+# default /whoami; vazio desliga): while the HPA still holds any scale-out,
+# this shows the pod distribution behind the router.
 : >"$REPORTS_DIR/whoami-samples.txt"
-for _ in $(seq 1 12); do
-  curl -sS -m 5 "$base_url_no_slash/whoami" >>"$REPORTS_DIR/whoami-samples.txt" 2>/dev/null || true
-  printf '\n' >>"$REPORTS_DIR/whoami-samples.txt"
-done
+if [[ -n "${LOAD_TEST_WHOAMI_PATH:-/whoami}" ]]; then
+  for _ in $(seq 1 12); do
+    curl -sS -m 5 "$base_url_no_slash${LOAD_TEST_WHOAMI_PATH}" >>"$REPORTS_DIR/whoami-samples.txt" 2>/dev/null || true
+    printf '\n' >>"$REPORTS_DIR/whoami-samples.txt"
+  done
+fi
 
 log "gerando relatório de escala"
 python3 "$REPORT_SCRIPT" \

@@ -2,9 +2,14 @@ name: Load test and scale report (reusable)
 
 # Reusable workflow (workflow_call) mantido neste repo (spring-pipeline-lab).
 # O repo da app só tem um caller fino com o dispatch manual (track/duração/taxa).
-# Roda k6 contra a app implantada (via tailnet/socat) coletando snapshots do
-# cluster por SSH e gera reports/scale-report.md. Não implanta nada nem
-# altera o HPA: só observa a escala que a spec atual do HPA produzir.
+# Genérico quanto ao cenário: NENHUM script k6 mora neste repo — o caller
+# indica um repo externo de cenários (k6_repo/k6_script, ex.:
+# AugustoSavi/k6-app-ping-lab ou AugustoSavi/k6-payment-api-lab) e este
+# workflow só executa esse script contra a app implantada, coletando
+# snapshots do cluster por SSH e gerando reports/scale-report.md.
+# Envs próprias do cenário vão em k6_env (linhas KEY=VALUE -> k6 --env).
+# Não implanta nada nem altera o HPA: só observa a escala que a spec atual
+# do HPA produzir sob a carga do cenário.
 # Obs.: permissions/concurrency ficam no caller (o reusable herda do caller).
 on:
   workflow_call:
@@ -15,7 +20,7 @@ on:
         type: string
         default: green
       base_url:
-        description: URL base da app pela tailnet (forwarder socat)
+        description: URL base da app sob teste (exportada ao cenário como BASE_URL)
         required: false
         type: string
         default: http://galaxy-a50:30081
@@ -46,6 +51,44 @@ on:
         type: string
         default: main
       pipeline_subpath:
+        required: false
+        type: string
+        default: ""
+      k6_repo:
+        description: Repo externo com os cenários k6 (owner/repo)
+        required: true
+        type: string
+      k6_script:
+        description: "Caminho do cenário dentro de k6_repo (ex.: scenarios/ping-load.js)"
+        required: true
+        type: string
+      k6_ref:
+        description: Branch/ref do repo de cenários k6
+        required: false
+        type: string
+        default: main
+      k6_subpath:
+        description: Subpasta do cenário dentro de k6_repo (vazio se for a raiz)
+        required: false
+        type: string
+        default: ""
+      k6_env:
+        description: Envs extras do cenário, uma KEY=VALUE por linha (viram k6 --env)
+        required: false
+        type: string
+        default: ""
+      preallocated_vus:
+        description: VUs pré-alocados do executor do cenário
+        required: false
+        type: number
+        default: 50
+      max_vus:
+        description: VUs máximos do executor do cenário
+        required: false
+        type: number
+        default: 200
+      release:
+        description: Release observada nos snapshots (vazio = deriva de app_name/track)
         required: false
         type: string
         default: ""
@@ -87,6 +130,15 @@ jobs:
           token: ${{ secrets.REPO_TOKEN || github.token }}
           persist-credentials: false
 
+      - name: Check out k6 scenarios repo
+        uses: actions/checkout@v4
+        with:
+          repository: ${{ inputs.k6_repo }}
+          ref: ${{ inputs.k6_ref }}
+          path: .k6
+          token: ${{ secrets.REPO_TOKEN || github.token }}
+          persist-credentials: false
+
       - name: Connect to Tailscale
         uses: tailscale/github-action@v4
         with:
@@ -124,16 +176,24 @@ jobs:
           APP_DIR: ${{ github.workspace }}
           REPORTS_DIR: ${{ github.workspace }}/reports
           PIPELINE_SUBPATH: ${{ inputs.pipeline_subpath }}
+          K6_SUBPATH: ${{ inputs.k6_subpath }}
+          K6_SCRIPT: ${{ inputs.k6_script }}
           NAMESPACE: ${{ inputs.app_namespace }}
           APP_NAME: ${{ inputs.app_name }}
+          RELEASE: ${{ inputs.release }}
           LOAD_TRACK: ${{ inputs.track }}
           LOAD_URL: ${{ inputs.base_url }}
           LOAD_DURATION: ${{ inputs.duration_seconds }}s
           LOAD_RATE: ${{ inputs.rate }}
+          LOAD_TEST_PREALLOCATED_VUS: ${{ inputs.preallocated_vus }}
+          LOAD_TEST_MAX_VUS: ${{ inputs.max_vus }}
+          LOAD_TEST_EXTRA_ENV: ${{ inputs.k6_env }}
         run: |
           pipeline_script=".pipeline/${PIPELINE_SUBPATH:+$PIPELINE_SUBPATH/}scripts/pipeline.sh"
+          k6_script_path="${GITHUB_WORKSPACE:-$PWD}/.k6/${K6_SUBPATH:+$K6_SUBPATH/}$K6_SCRIPT"
           bash "$pipeline_script" --load-only \
             --track "$LOAD_TRACK" \
+            --load-script "$k6_script_path" \
             --load-url "$LOAD_URL" \
             --load-duration "$LOAD_DURATION" \
             --load-rate "$LOAD_RATE"
@@ -151,6 +211,8 @@ jobs:
           REPORTS_DIR: ${{ github.workspace }}/reports
           REPORT_ARTIFACT: load-reports-${{ github.run_attempt }}
           TRACK: ${{ inputs.track }}
+          K6_REPO: ${{ inputs.k6_repo }}
+          K6_SCRIPT: ${{ inputs.k6_script }}
           NAMESPACE: ${{ inputs.app_namespace }}
           LOAD_TEST_URL: ${{ inputs.base_url }}
           LOAD_TEST_RATE: ${{ inputs.rate }}

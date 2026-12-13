@@ -16,6 +16,8 @@ LOAD_ONLY=false
 LOAD_TEST_URL="${LOAD_TEST_URL:-}"
 LOAD_TEST_DURATION="${LOAD_TEST_DURATION:-}"
 LOAD_TEST_RATE="${LOAD_TEST_RATE:-}"
+LOAD_TEST_SCRIPT="${LOAD_TEST_SCRIPT:-}"
+LOAD_TEST_EXTRA_ENV="${LOAD_TEST_EXTRA_ENV:-}"
 HPA_MIN_REPLICAS="${HPA_MIN_REPLICAS:-}"
 HPA_MAX_REPLICAS="${HPA_MAX_REPLICAS:-}"
 HPA_TARGET_CPU="${HPA_TARGET_CPU:-}"
@@ -36,6 +38,9 @@ Uso: pipeline.sh [opções]
                        redeploy; preserva imagem e values atuais)
   --load-only          só teste de carga k6 + snapshots do cluster
                        (sem deploy; gera reports/scale-report.md)
+  --load-script PATH   cenário k6 externo (obrigatório no --load-only;
+                       ex.: ../k6-payment-api-lab/scenarios/payment-load.js)
+  --load-env K=V       env extra p/ o cenário k6 (repetível)
   --load-url URL       URL base do k6 (default: LOAD_TEST_URL)
   --load-duration DUR  sustain do k6, ex.: 60s (default: LOAD_TEST_DURATION)
   --load-rate N        req/s alvo no sustain (default: LOAD_TEST_RATE)
@@ -59,7 +64,8 @@ Variáveis principais: APP_DIR, IMAGE_REPO, PLATFORM, REPORTS_DIR,
 MAVEN_IMAGE, TRIVY_IMAGE, SECURITY_GATE, SSH_HOST, SSH_PORT, SSH_USER,
 K3S_BIN, KUBECONFIG_REMOTE, API_LOCAL_PORT, HELM_CHART, ROUTER_CHART,
 APP_NAME, HPA_MIN_REPLICAS, HPA_MAX_REPLICAS, HPA_TARGET_CPU,
-LOAD_TEST_URL, LOAD_TEST_DURATION, LOAD_TEST_RATE.
+LOAD_TEST_URL, LOAD_TEST_DURATION, LOAD_TEST_RATE, LOAD_TEST_SCRIPT,
+LOAD_TEST_EXTRA_ENV.
 EOF
 }
 
@@ -73,6 +79,9 @@ while [[ $# -gt 0 ]]; do
     --promote-only) PROMOTE_ONLY=true ;;
     --hpa-only) HPA_ONLY=true ;;
     --load-only) LOAD_ONLY=true ;;
+    --load-script) LOAD_TEST_SCRIPT="${2:?--load-script exige um caminho}"; shift ;;
+    --load-env) LOAD_TEST_EXTRA_ENV="${LOAD_TEST_EXTRA_ENV:+$LOAD_TEST_EXTRA_ENV
+}${2:?--load-env exige KEY=VALUE}"; shift ;;
     --load-url) LOAD_TEST_URL="${2:?--load-url exige um valor}"; shift ;;
     --load-duration) LOAD_TEST_DURATION="${2:?--load-duration exige um valor}"; shift ;;
     --load-rate) LOAD_TEST_RATE="${2:?--load-rate exige um valor}"; shift ;;
@@ -96,11 +105,12 @@ done
 export NO_DEPLOY NO_PUBLISH SKIP_TESTS SKIP_SCAN
 export DEPLOY_ONLY PROMOTE_ONLY HPA_ONLY LOAD_ONLY
 export LOAD_TEST_URL LOAD_TEST_DURATION LOAD_TEST_RATE
+export LOAD_TEST_SCRIPT LOAD_TEST_EXTRA_ENV
 # Vazios voltam aos defaults do lib.sh/07-load-test.sh.
 [[ -n "$LOAD_TEST_URL" ]] || LOAD_TEST_URL="http://galaxy-a50:30081"
 [[ -n "$LOAD_TEST_DURATION" ]] || LOAD_TEST_DURATION="60s"
 [[ -n "$LOAD_TEST_RATE" ]] || LOAD_TEST_RATE="30"
-export LOAD_TEST_URL LOAD_TEST_DURATION LOAD_TEST_RATE
+export LOAD_TEST_URL LOAD_TEST_DURATION LOAD_TEST_RATE LOAD_TEST_SCRIPT LOAD_TEST_EXTRA_ENV
 export HPA_MIN_REPLICAS HPA_MAX_REPLICAS HPA_TARGET_CPU
 export IMAGE_TAG="${IMAGE_TAG:-}"
 export TRACK="${TRACK:-}"
@@ -161,6 +171,7 @@ if [[ "$LOAD_ONLY" == true ]]; then
   if [[ "$NO_DEPLOY" == true ]]; then
     die "--load-only não combina com --no-deploy"
   fi
+  [[ -n "$LOAD_TEST_SCRIPT" ]] || die "--load-only exige --load-script PATH (cenário k6 de um repo externo, ex.: ../k6-payment-api-lab/scenarios/payment-load.js)"
   NO_PUBLISH=true
   export NO_PUBLISH
   [[ "$LOAD_TEST_RATE" =~ ^[0-9]+$ ]] || die "--load-rate deve ser inteiro >= 1 (recebido: $LOAD_TEST_RATE)"
