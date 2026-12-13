@@ -58,8 +58,37 @@ on:
         required: false
 
 jobs:
+  secrets-scan:
+    name: Secrets scan (gitleaks)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Check out application (full history)
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Run gitleaks (redacted report)
+        run: |
+          mkdir -p reports
+          docker run --rm -v "$PWD:/work" -w /work \
+            ghcr.io/gitleaks/gitleaks:latest \
+            detect --source . --redact --verbose \
+              --report-format json --report-path reports/gitleaks.json
+
+      - name: Upload gitleaks report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: gitleaks-reports-${{ github.run_attempt }}
+          path: reports/gitleaks.json
+          if-no-files-found: ignore
+          retention-days: 7
+
   test:
     name: Test
+    needs: secrets-scan
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:

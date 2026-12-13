@@ -1,0 +1,44 @@
+name: Security (gitleaks)
+
+# Varredura de segredos no histórico completo do repo (gate bloqueante).
+# O mesmo scan roda como job "secrets-scan" no build reutilizável deste
+# pipeline antes de test/build/publish das apps.
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+  schedule:
+    - cron: "0 6 * * 1"
+
+permissions:
+  contents: read
+
+jobs:
+  gitleaks:
+    name: gitleaks (secret scan)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Check out with full history
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Run gitleaks (redacted report)
+        run: |
+          mkdir -p reports
+          docker run --rm -v "$PWD:/work" -w /work \
+            ghcr.io/gitleaks/gitleaks:latest \
+            detect --source . --redact --verbose \
+              --report-format json --report-path reports/gitleaks.json
+
+      - name: Upload gitleaks report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: gitleaks-report-${{ github.run_attempt }}
+          path: reports/gitleaks.json
+          if-no-files-found: ignore
+          retention-days: 7
