@@ -121,7 +121,7 @@ jobs:
           EOF
 
       - name: Install Helm
-        uses: azure/setup-helm@v4
+        uses: azure/setup-helm@v5
 
       - name: Promote track on router
         env:
