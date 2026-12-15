@@ -66,6 +66,8 @@ on:
         required: false
       PHONE_SSH_KNOWN_HOSTS:
         required: false
+      GRAFANA_ANNOTATION_TOKEN:
+        required: false
 
 jobs:
   deploy:
@@ -149,6 +151,45 @@ jobs:
             --tag "$image_tag" \
             --track "$DEPLOY_TRACK" \
             --values "$APP_DIR/deploy/values-$DEPLOY_TRACK.yaml"
+
+      # Annotation de deploy no Grafana: vira linha vertical nos graficos
+      # (fonte built-in do dashboard) — correlacionar deploy x erro 5xx/SLO.
+      # Nunca derruba o deploy: continue-on-error + skip sem token.
+      - name: Annotate deploy on Grafana
+        continue-on-error: true
+        env:
+          GRAFANA_TOKEN: ${{ secrets.GRAFANA_ANNOTATION_TOKEN }}
+          DEPLOY_TRACK: ${{ inputs.track }}
+          IMAGE_TAG_INPUT: ${{ inputs.image_tag }}
+        run: |
+          if [[ -z "${GRAFANA_TOKEN:-}" ]]; then
+            echo "::warning::GRAFANA_ANNOTATION_TOKEN nao configurado; annotation ignorada"
+            exit 0
+          fi
+          python3 - <<'PYEOF'
+          import json, os, time, urllib.request
+
+          repo = os.environ["GITHUB_REPOSITORY"].split("/")[-1]
+          track = os.environ["DEPLOY_TRACK"]
+          tag = os.environ.get("IMAGE_TAG_INPUT") or os.environ["GITHUB_SHA"]
+          text = f"deploy {repo} [{track}] @ {tag[:7]}"
+          payload = {
+              "time": int(time.time() * 1000),
+              "tags": ["deploy", track, repo],
+              "text": text,
+          }
+          req = urllib.request.Request(
+              "http://galaxy-a50:3000/api/annotations",
+              data=json.dumps(payload).encode(),
+              headers={
+                  "Authorization": f"Bearer {os.environ['GRAFANA_TOKEN']}",
+                  "Content-Type": "application/json",
+              },
+              method="POST",
+          )
+          with urllib.request.urlopen(req, timeout=15) as resp:
+              print(f"annotation criada: HTTP {resp.status} :: {text}")
+          PYEOF
 
       - name: Write job summary
         if: always()

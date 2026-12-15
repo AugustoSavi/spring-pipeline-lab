@@ -61,6 +61,8 @@ on:
         required: false
       PHONE_SSH_KNOWN_HOSTS:
         required: false
+      GRAFANA_ANNOTATION_TOKEN:
+        required: false
 
 jobs:
   promote:
@@ -137,6 +139,43 @@ jobs:
         run: |
           pipeline_script=".pipeline/${PIPELINE_SUBPATH:+$PIPELINE_SUBPATH/}scripts/pipeline.sh"
           bash "$pipeline_script" --promote-only --track "$PROMOTE_TRACK"
+
+      # Annotation de promote no Grafana: marca o instante em que o trafego
+      # mudou de trilha (o momento em que erro 5xx/SLO reagiria a um deploy
+      # ruim). Nunca derruba o promote: continue-on-error + skip sem token.
+      - name: Annotate promote on Grafana
+        continue-on-error: true
+        env:
+          GRAFANA_TOKEN: ${{ secrets.GRAFANA_ANNOTATION_TOKEN }}
+          PROMOTE_TRACK: ${{ inputs.track }}
+        run: |
+          if [[ -z "${GRAFANA_TOKEN:-}" ]]; then
+            echo "::warning::GRAFANA_ANNOTATION_TOKEN nao configurado; annotation ignorada"
+            exit 0
+          fi
+          python3 - <<'PYEOF'
+          import json, os, time, urllib.request
+
+          repo = os.environ["GITHUB_REPOSITORY"].split("/")[-1]
+          track = os.environ["PROMOTE_TRACK"]
+          text = f"promote {repo} -> {track}"
+          payload = {
+              "time": int(time.time() * 1000),
+              "tags": ["promote", track, repo],
+              "text": text,
+          }
+          req = urllib.request.Request(
+              "http://galaxy-a50:3000/api/annotations",
+              data=json.dumps(payload).encode(),
+              headers={
+                  "Authorization": f"Bearer {os.environ['GRAFANA_TOKEN']}",
+                  "Content-Type": "application/json",
+              },
+              method="POST",
+          )
+          with urllib.request.urlopen(req, timeout=15) as resp:
+              print(f"annotation criada: HTTP {resp.status} :: {text}")
+          PYEOF
 
       - name: Write job summary
         if: always()

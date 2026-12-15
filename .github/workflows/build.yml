@@ -124,6 +124,22 @@ jobs:
           pipeline_script=".pipeline/${PIPELINE_SUBPATH:+$PIPELINE_SUBPATH/}scripts/01-test.sh"
           bash "$pipeline_script"
 
+      # JaCoCo (se o pom da app tiver o plugin): copia o relatório pros
+      # artefatos do job e garante que o badge commitado reflete o código
+      # atual. App sem coverage_badge.py: só avisa (check é opt-in por repo).
+      - name: Coverage report + badge sync check
+        if: ${{ !cancelled() }}
+        run: |
+          if [[ -f target/site/jacoco/jacoco.xml ]]; then
+            mkdir -p reports/coverage
+            cp -r target/site/jacoco/. reports/coverage/
+          fi
+          if [[ -f coverage_badge.py ]]; then
+            python3 coverage_badge.py --check
+          else
+            echo "::notice::coverage_badge.py ausente nesta app; check de badge ignorado"
+          fi
+
       - name: Write job summary
         if: always()
         env:
