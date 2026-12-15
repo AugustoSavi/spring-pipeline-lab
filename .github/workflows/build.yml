@@ -14,11 +14,7 @@ on:
         description: Publish to Zot after scan (o caller já resolve push/PR/manual)
         required: true
         type: boolean
-      sign_image:
-        description: Sign pushed image with cosign (keyless) and verify
-        required: false
-        type: boolean
-        default: false
+      # sign_image removido por ora: assinatura cosign desativada (histórico no git)
       pipeline_repo:
         required: false
         type: string
@@ -395,26 +391,8 @@ jobs:
           pipeline_script=".pipeline/${PIPELINE_SUBPATH:+$PIPELINE_SUBPATH/}scripts/04-publish.sh"
           bash "$pipeline_script"
 
-      - name: Install cosign
-        if: ${{ inputs.sign_image }}
-        uses: sigstore/cosign-installer@v3
-
-      - name: Sign image (cosign keyless) and verify
-        if: ${{ inputs.sign_image }}
-        env:
-          IMAGE_REPO: ${{ inputs.image_repo }}
-          IMAGE_TAG: ${{ github.sha }}
-        run: |
-          digest_ref="$(cat reports/image-digest.txt 2>/dev/null || true)"
-          if [[ -z "$digest_ref" ]]; then
-            digest_ref="${IMAGE_REPO}@$(docker buildx imagetools inspect "${IMAGE_REPO}:${IMAGE_TAG}" --format '{{.Manifest.Digest}}')"
-          fi
-          echo "signing $digest_ref"
-          cosign sign --yes "$digest_ref"
-          cosign verify \
-            --certificate-oidc-issuer https://token.actions.githubusercontent.com \
-            --certificate-identity-regexp '.*' \
-            "$digest_ref"
+      # Assinatura cosign (keyless) removida por ora (decisão 2026-12-15);
+      # implementar de novo a partir do histórico git se necessário.
 
       - name: Write job summary
         if: always()
