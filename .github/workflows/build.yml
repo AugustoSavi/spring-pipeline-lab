@@ -79,7 +79,7 @@ jobs:
 
       - name: Upload gitleaks report
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: gitleaks-reports-${{ github.run_attempt }}
           path: reports/gitleaks.json
@@ -147,7 +147,7 @@ jobs:
 
       - name: Upload test reports
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: build-test-reports-${{ github.run_attempt }}
           path: reports/
@@ -203,7 +203,7 @@ jobs:
           docker save "$IMAGE_REPO:$IMAGE_TAG" | gzip > image-artifact/image.tar.gz
 
       - name: Upload image artifact
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: spring-image-${{ github.sha }}-${{ github.run_attempt }}
           path: image-artifact/image.tar.gz
@@ -230,7 +230,7 @@ jobs:
 
       - name: Upload build reports
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: build-reports-${{ github.run_attempt }}
           path: reports/
@@ -304,7 +304,7 @@ jobs:
 
       - name: Upload scan reports
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: scan-reports-${{ github.run_attempt }}
           path: reports/
@@ -435,7 +435,7 @@ jobs:
 
       - name: Upload publish reports
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: publish-reports-${{ github.run_attempt }}
           path: reports/
