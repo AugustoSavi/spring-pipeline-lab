@@ -159,6 +159,7 @@ jobs:
         continue-on-error: true
         env:
           GRAFANA_TOKEN: ${{ secrets.GRAFANA_ANNOTATION_TOKEN }}
+          GRAFANA_DASHBOARD_UID: galaxy-a50-overview
           DEPLOY_TRACK: ${{ inputs.track }}
           IMAGE_TAG_INPUT: ${{ inputs.image_tag }}
         run: |
@@ -178,6 +179,20 @@ jobs:
               "tags": ["deploy", track, repo],
               "text": text,
           }
+          # Escopa a annotation ao dashboard principal (sem dashboardId ela e
+          # global e o filtro do dashboard nao a enxerga). Se nao resolver o
+          # UID, segue global sem derrubar o deploy.
+          dash_uid = os.environ.get("GRAFANA_DASHBOARD_UID", "")
+          if dash_uid:
+              try:
+                  req = urllib.request.Request(
+                      f"http://galaxy-a50:3000/api/dashboards/uid/{dash_uid}",
+                      headers={"Authorization": f"Bearer {os.environ['GRAFANA_TOKEN']}"},
+                  )
+                  with urllib.request.urlopen(req, timeout=15) as resp:
+                      payload["dashboardId"] = json.load(resp)["dashboard"]["id"]
+              except Exception as exc:
+                  print(f"dashboard {dash_uid} nao resolvido ({exc}); annotation global")
           req = urllib.request.Request(
               "http://galaxy-a50:3000/api/annotations",
               data=json.dumps(payload).encode(),
