@@ -260,7 +260,12 @@ jobs:
       - name: Download built image
         uses: actions/download-artifact@v4
         with:
-          name: spring-image-${{ github.sha }}-${{ github.run_attempt }}
+          # pattern (não name com run_attempt): num "re-run failed jobs" o
+          # job produtor (Build image) não roda de novo e a attempt muda, então
+          # o artifact exato da attempt atual não existe. Artifacts são do
+          # run (não da attempt): o pattern casa o da attempt anterior.
+          pattern: spring-image-${{ github.sha }}-*
+          merge-multiple: true
           path: image-artifact
 
       - name: Load built image
@@ -367,7 +372,12 @@ jobs:
       - name: Download built image
         uses: actions/download-artifact@v4
         with:
-          name: spring-image-${{ github.sha }}-${{ github.run_attempt }}
+          # pattern (não name com run_attempt): num "re-run failed jobs" o
+          # job produtor (Build image) não roda de novo e a attempt muda, então
+          # o artifact exato da attempt atual não existe. Artifacts são do
+          # run (não da attempt): o pattern casa o da attempt anterior.
+          pattern: spring-image-${{ github.sha }}-*
+          merge-multiple: true
           path: image-artifact
 
       - name: Load built image
